@@ -63,12 +63,14 @@ jobs:
           Compress-Archive -Path "$portableDir\*" -DestinationPath $zipPath -Force
 
           # Build Windows Installer via Inno Setup (preinstalled on windows-latest)
-          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
-            $iscc = Get-Item "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          $isccPath = (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $isccPath -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          if ($iscc) {
-            & $iscc.FullName "/DMyAppVersion=$ver" "packaging\Simage.iss"
+          if ($isccPath) {
+            Write-Host "Running Inno Setup compiler: $isccPath"
+            & $isccPath "/DMyAppVersion=$ver" "packaging\Simage.iss"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             Write-Warning "Inno Setup (iscc.exe) not found; skipping installer build."
           }
