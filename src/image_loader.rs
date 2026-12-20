@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use gpui::RenderImage;
 use image::{
     AnimationDecoder, Delay, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader,
@@ -45,6 +45,14 @@ impl ImageTransform {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CropRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct ImageInfo {
     pub width: u32,
@@ -67,7 +75,12 @@ impl ImageInfo {
         let rw = self.width / g;
         let rh = self.height / g;
         if rw <= 32 && rh <= 32 {
-            format!("{}:{} ({:.2})", rw, rh, self.width as f64 / self.height as f64)
+            format!(
+                "{}:{} ({:.2})",
+                rw,
+                rh,
+                self.width as f64 / self.height as f64
+            )
         } else {
             format!("{:.2}:1", self.width as f64 / self.height as f64)
         }
@@ -86,13 +99,40 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
     pub info: ImageInfo,
-    /// Original RGBA frames (with EXIF orientation already applied) for fast transform regeneration.
+    /// Original RGBA frames (with EXIF orientation already applied) for fast transform/crop/sampling.
     pub rgba_frames: Arc<Vec<(RgbaImage, Delay)>>,
     /// Ready-to-render BGRA GPU image for the untransformed image.
     pub render_image: Arc<RenderImage>,
 }
 
 impl DecodedImage {
+    pub fn from_single_rgba(rgba: RgbaImage, format_name: String, color_type: String) -> Self {
+        let width = rgba.width();
+        let height = rgba.height();
+        let rgba_frames = vec![(rgba, Delay::from_numer_denom_ms(100, 1))];
+        let render_image = build_render_image_from_rgba(&rgba_frames);
+        Self {
+            info: ImageInfo {
+                width,
+                height,
+                format_name,
+                color_type,
+                frame_count: 1,
+            },
+            rgba_frames: Arc::new(rgba_frames),
+            render_image,
+        }
+    }
+
+    /// Apply transform to the first frame and return an RGBA image (for Save As / Crop / Color Picker).
+    pub fn transformed_first_rgba(&self, transform: ImageTransform) -> Option<RgbaImage> {
+        let (rgba, _) = self.rgba_frames.first()?;
+        if transform.is_identity() {
+            return Some(rgba.clone());
+        }
+        Some(transform_rgba(rgba, transform))
+    }
+
     /// Build a transformed `RenderImage` and return `(render_image, display_width, display_height)`.
     pub fn with_transform(&self, transform: ImageTransform) -> (Arc<RenderImage>, u32, u32) {
         if transform.is_identity() {
@@ -104,20 +144,7 @@ impl DecodedImage {
         let mut out_h = self.info.height;
 
         for (rgba, delay) in self.rgba_frames.iter() {
-            let mut img = DynamicImage::ImageRgba8(rgba.clone());
-            if transform.flip_h {
-                img = img.fliph();
-            }
-            if transform.flip_v {
-                img = img.flipv();
-            }
-            img = match transform.rotation {
-                90 => img.rotate90(),
-                180 => img.rotate180(),
-                270 => img.rotate270(),
-                _ => img,
-            };
-            let mut rgba_out = img.into_rgba8();
+            let mut rgba_out = transform_rgba(rgba, transform);
             out_w = rgba_out.width();
             out_h = rgba_out.height();
             rgba_to_bgra_in_place(&mut rgba_out);
@@ -126,6 +153,103 @@ impl DecodedImage {
 
         (Arc::new(RenderImage::new(frames)), out_w, out_h)
     }
+
+    /// Create a new cropped `DecodedImage` after applying the current transform.
+    pub fn cropped(&self, transform: ImageTransform, rect: CropRect) -> Option<Self> {
+        let mut out_frames = Vec::with_capacity(self.rgba_frames.len());
+        let mut out_w = 0;
+        let mut out_h = 0;
+
+        for (rgba, delay) in self.rgba_frames.iter() {
+            let base = if transform.is_identity() {
+                rgba.clone()
+            } else {
+                transform_rgba(rgba, transform)
+            };
+            let cx = rect.x.min(base.width().saturating_sub(1));
+            let cy = rect.y.min(base.height().saturating_sub(1));
+            let cw = rect.width.min(base.width().saturating_sub(cx)).max(1);
+            let ch = rect.height.min(base.height().saturating_sub(cy)).max(1);
+            let cropped = image::imageops::crop_imm(&base, cx, cy, cw, ch).to_image();
+            out_w = cropped.width();
+            out_h = cropped.height();
+            out_frames.push((cropped, *delay));
+        }
+
+        if out_frames.is_empty() {
+            return None;
+        }
+
+        let render_image = build_render_image_from_rgba(&out_frames);
+        let mut info = self.info.clone();
+        info.width = out_w;
+        info.height = out_h;
+        Some(Self {
+            info,
+            rgba_frames: Arc::new(out_frames),
+            render_image,
+        })
+    }
+}
+
+fn transform_rgba(rgba: &RgbaImage, transform: ImageTransform) -> RgbaImage {
+    let mut img = DynamicImage::ImageRgba8(rgba.clone());
+    if transform.flip_h {
+        img = img.fliph();
+    }
+    if transform.flip_v {
+        img = img.flipv();
+    }
+    img = match transform.rotation {
+        90 => img.rotate90(),
+        180 => img.rotate180(),
+        270 => img.rotate270(),
+        _ => img,
+    };
+    img.into_rgba8()
+}
+
+/// Save an RGBA image to disk, inferring format from file extension.
+pub fn save_rgba_to_path(rgba: &RgbaImage, path: &Path) -> Result<()> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+
+    let dyn_img = DynamicImage::ImageRgba8(rgba.clone());
+    match ext.as_str() {
+        "jpg" | "jpeg" => {
+            dyn_img.to_rgb8().save_with_format(path, ImageFormat::Jpeg)?;
+        }
+        "bmp" => {
+            dyn_img.to_rgb8().save_with_format(path, ImageFormat::Bmp)?;
+        }
+        "webp" => {
+            dyn_img.save_with_format(path, ImageFormat::WebP)?;
+        }
+        "tif" | "tiff" => {
+            dyn_img.save_with_format(path, ImageFormat::Tiff)?;
+        }
+        "ico" => {
+            let resized = if rgba.width() > 256 || rgba.height() > 256 {
+                dyn_img.resize(256, 256, FilterType::Lanczos3)
+            } else {
+                dyn_img
+            };
+            resized.save_with_format(path, ImageFormat::Ico)?;
+        }
+        "qoi" => {
+            dyn_img.save_with_format(path, ImageFormat::Qoi)?;
+        }
+        "tga" => {
+            dyn_img.save_with_format(path, ImageFormat::Tga)?;
+        }
+        _ => {
+            dyn_img.save_with_format(path, ImageFormat::Png)?;
+        }
+    }
+    Ok(())
 }
 
 /// Swap R and B channels in-place because GPUI's `RenderImage` expects BGRA pixel order.
@@ -145,8 +269,72 @@ fn build_render_image_from_rgba(rgba_frames: &[(RgbaImage, Delay)]) -> Arc<Rende
     Arc::new(RenderImage::new(frames))
 }
 
-/// Decode an image file (including animated GIFs and EXIF-oriented JPEGs/WebPs/TIFFs).
+const RAW_EXTENSIONS: &[&str] = &[
+    "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "pef", "raf", "srw",
+    "3fr", "rwl", "mrw", "erf", "kdc", "dcr", "iiq", "mos", "mef", "x3f",
+];
+
+const WIC_PREFERRED_EXTENSIONS: &[&str] = &["avif", "heic", "heif", "hif", "jxr"];
+
+fn file_ext_lower(path: &Path) -> String {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// Decode an image file (standard raster, animated GIF, SVG/SVGZ, Camera RAW, AVIF, HEIC/HEIF).
 pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
+    let ext = file_ext_lower(path);
+
+    // 1. Vector SVG / SVGZ via resvg + usvg
+    if ext == "svg" || ext == "svgz" {
+        return decode_svg_file(path, 2048);
+    }
+
+    // 2. AVIF / HEIC / HEIF / JXR -> Windows WIC native codec, then CLI fallback
+    if WIC_PREFERRED_EXTENSIONS.contains(&ext.as_str()) {
+        if let Ok(decoded) = decode_via_wic(path, &ext.to_ascii_uppercase()) {
+            return Ok(decoded);
+        }
+        if let Ok(decoded) = decode_via_external_cli(path, &ext.to_ascii_uppercase()) {
+            return Ok(decoded);
+        }
+        return Err(anyhow!(
+            "Failed to decode .{} image. On Windows, install the HEIF/AV1 Image Extension from Microsoft Store or ImageMagick/FFmpeg.",
+            ext
+        ));
+    }
+
+    // 3. Camera RAW -> try Windows WIC first (if Raw Image Extension installed), then pure-Rust rawloader, then CLI fallback
+    if RAW_EXTENSIONS.contains(&ext.as_str()) {
+        let fmt = format!("RAW ({})", ext.to_ascii_uppercase());
+        if let Ok(decoded) = decode_via_wic(path, &fmt) {
+            return Ok(decoded);
+        }
+        if let Ok(decoded) = decode_raw_file(path, &fmt) {
+            return Ok(decoded);
+        }
+        if let Ok(decoded) = decode_via_external_cli(path, &fmt) {
+            return Ok(decoded);
+        }
+        return Err(anyhow!("Failed to decode RAW file: {}", path.display()));
+    }
+
+    // 4. Standard `image` crate decoding (including animated GIF + EXIF orientation)
+    match decode_standard_image(path) {
+        Ok(decoded) => Ok(decoded),
+        Err(std_err) => {
+            // Fallback to WIC if `image` crate fails (e.g. misnamed HEIC/AVIF file)
+            if let Ok(decoded) = decode_via_wic(path, &ext.to_ascii_uppercase()) {
+                return Ok(decoded);
+            }
+            Err(std_err)
+        }
+    }
+}
+
+fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
     let reader = ImageReader::open(path)
         .with_context(|| format!("Failed to open {}", path.display()))?
         .with_guessed_format()
@@ -166,8 +354,7 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     if format == Some(ImageFormat::Gif) {
         if let Ok(file) = File::open(path) {
             if let Ok(decoder) = GifDecoder::new(BufReader::new(file)) {
-                let raw_frames = decoder.into_frames().collect_frames();
-                if let Ok(gif_frames) = raw_frames {
+                if let Ok(gif_frames) = decoder.into_frames().collect_frames() {
                     if !gif_frames.is_empty() {
                         let first_buf = gif_frames[0].buffer();
                         let width = first_buf.width();
@@ -205,7 +392,7 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
         }
     }
 
-    // Standard static image path with EXIF orientation support
+    // Standard static image with EXIF orientation support
     let mut decoder = reader
         .into_decoder()
         .with_context(|| format!("Failed to create decoder for {}", path.display()))?;
@@ -219,26 +406,342 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     dyn_img.apply_orientation(orientation);
 
     let rgba = dyn_img.into_rgba8();
-    let width = rgba.width();
-    let height = rgba.height();
-    let rgba_frames = vec![(rgba, Delay::from_numer_denom_ms(100, 1))];
-    let render_image = build_render_image_from_rgba(&rgba_frames);
+    Ok(DecodedImage::from_single_rgba(
+        rgba,
+        format_name,
+        color_type,
+    ))
+}
 
-    Ok(DecodedImage {
-        info: ImageInfo {
-            width,
-            height,
-            format_name,
-            color_type,
-            frame_count: 1,
-        },
-        rgba_frames: Arc::new(rgba_frames),
-        render_image,
-    })
+/// Rasterize SVG / SVGZ cleanly using `usvg` + `resvg`.
+fn decode_svg_file(path: &Path, max_dim: u32) -> Result<DecodedImage> {
+    let data = std::fs::read(path)?;
+    let mut opt = usvg::Options::default();
+    opt.resources_dir = path.parent().map(|p| p.to_path_buf());
+    opt.fontdb_mut().load_system_fonts();
+
+    let tree = usvg::Tree::from_data(&data, &opt)
+        .map_err(|e| anyhow!("SVG parse error: {}", e))?;
+
+    let svg_size = tree.size();
+    let orig_w = svg_size.width().max(1.0);
+    let orig_h = svg_size.height().max(1.0);
+
+    // Upscale tiny icons / downscale huge SVGs cleanly
+    let long_edge = orig_w.max(orig_h);
+    let target_long = if long_edge < 512.0 {
+        1024.0_f32.min(max_dim as f32)
+    } else {
+        long_edge.min(max_dim as f32)
+    };
+    let scale = target_long / long_edge;
+    let out_w = ((orig_w * scale).round() as u32).max(1);
+    let out_h = ((orig_h * scale).round() as u32).max(1);
+
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(out_w, out_h)
+        .ok_or_else(|| anyhow!("Failed to allocate SVG pixmap"))?;
+
+    let transform = resvg::tiny_skia::Transform::from_scale(
+        out_w as f32 / orig_w,
+        out_h as f32 / orig_h,
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // tiny-skia uses premultiplied RGBA; un-premultiply for clean RgbaImage
+    let mut raw = pixmap.take();
+    for px in raw.chunks_exact_mut(4) {
+        let a = px[3] as f32 / 255.0;
+        if a > 0.0 && px[3] < 255 {
+            px[0] = ((px[0] as f32 / a).min(255.0)) as u8;
+            px[1] = ((px[1] as f32 / a).min(255.0)) as u8;
+            px[2] = ((px[2] as f32 / a).min(255.0)) as u8;
+        }
+    }
+
+    let rgba = RgbaImage::from_raw(out_w, out_h, raw)
+        .ok_or_else(|| anyhow!("Invalid SVG buffer size"))?;
+
+    Ok(DecodedImage::from_single_rgba(
+        rgba,
+        "SVG".to_string(),
+        "Vector RGBA8".to_string(),
+    ))
+}
+
+/// Pure-Rust Camera RAW decoding via `rawloader` with fast half-size Bayer demosaic + sRGB gamma.
+fn decode_raw_file(path: &Path, format_name: &str) -> Result<DecodedImage> {
+    let raw = rawloader::decode_file(path).map_err(|e| anyhow!("rawloader error: {}", e))?;
+    let w = raw.width;
+    let h = raw.height;
+    if w < 4 || h < 4 {
+        return Err(anyhow!("RAW image dimensions too small"));
+    }
+
+    let data_u16: Vec<u16> = match raw.data {
+        rawloader::RawImageData::Integer(v) => v,
+        rawloader::RawImageData::Float(v) => v
+            .into_iter()
+            .map(|f| (f.clamp(0.0, 1.0) * 65535.0) as u16)
+            .collect(),
+    };
+
+    let black = raw.blacklevels[0] as f32;
+    let white = (raw.whitelevels[0] as f32).max(black + 1.0);
+    let range = white - black;
+
+    // White balance multipliers normalized
+    let wb = raw.wb_coeffs;
+    let wb_r = if wb[0] > 0.0 && wb[0].is_finite() { wb[0] } else { 1.0 };
+    let wb_g = if wb[1] > 0.0 && wb[1].is_finite() { wb[1] } else { 1.0 };
+    let wb_b = if wb[2] > 0.0 && wb[2].is_finite() { wb[2] } else { 1.0 };
+    let wb_min = wb_r.min(wb_g).min(wb_b).max(0.0001);
+    let wb_r = wb_r / wb_min;
+    let wb_g = wb_g / wb_min;
+    let wb_b = wb_b / wb_min;
+
+    if raw.cpp == 3 && data_u16.len() >= w * h * 3 {
+        // Linear RGB RAW (e.g. some DNGs)
+        let mut rgba = RgbaImage::new(w as u32, h as u32);
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y * w + x) * 3;
+                let r = linear_to_srgb(((data_u16[idx] as f32 - black) / range) * wb_r);
+                let g = linear_to_srgb(((data_u16[idx + 1] as f32 - black) / range) * wb_g);
+                let b = linear_to_srgb(((data_u16[idx + 2] as f32 - black) / range) * wb_b);
+                rgba.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, 255]));
+            }
+        }
+        return Ok(DecodedImage::from_single_rgba(
+            rgba,
+            format_name.to_string(),
+            "RAW Linear RGB".to_string(),
+        ));
+    }
+
+    // Half-size 2x2 Bayer demosaic (super fast, crisp, zero zipper artifacts!)
+    let out_w = w / 2;
+    let out_h = h / 2;
+    let mut rgba = RgbaImage::new(out_w as u32, out_h as u32);
+    let cfa = &raw.cfa;
+
+    for y in 0..out_h {
+        let sy = y * 2;
+        for x in 0..out_w {
+            let sx = x * 2;
+            let mut r_sum = 0.0f32;
+            let mut g_sum = 0.0f32;
+            let mut b_sum = 0.0f32;
+            let mut r_cnt = 0.0f32;
+            let mut g_cnt = 0.0f32;
+            let mut b_cnt = 0.0f32;
+
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let px_idx = (sy + dy) * w + (sx + dx);
+                    if px_idx >= data_u16.len() {
+                        continue;
+                    }
+                    let val = ((data_u16[px_idx] as f32 - black) / range).max(0.0);
+                    match cfa.color_at(sy + dy, sx + dx) {
+                        0 => {
+                            r_sum += val;
+                            r_cnt += 1.0;
+                        }
+                        2 => {
+                            b_sum += val;
+                            b_cnt += 1.0;
+                        }
+                        _ => {
+                            g_sum += val;
+                            g_cnt += 1.0;
+                        }
+                    }
+                }
+            }
+
+            let r = if r_cnt > 0.0 { (r_sum / r_cnt) * wb_r } else { 0.0 };
+            let g = if g_cnt > 0.0 { (g_sum / g_cnt) * wb_g } else { 0.0 };
+            let b = if b_cnt > 0.0 { (b_sum / b_cnt) * wb_b } else { 0.0 };
+
+            rgba.put_pixel(
+                x as u32,
+                y as u32,
+                image::Rgba([
+                    linear_to_srgb(r),
+                    linear_to_srgb(g),
+                    linear_to_srgb(b),
+                    255,
+                ]),
+            );
+        }
+    }
+
+    Ok(DecodedImage::from_single_rgba(
+        rgba,
+        format_name.to_string(),
+        "RAW Bayer Demosaic".to_string(),
+    ))
+}
+
+#[inline]
+fn linear_to_srgb(v: f32) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let s = if v <= 0.0031308 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Native Windows Imaging Component (WIC) decoder — supports HEIC, HEIF, AVIF, RAW, JXR via OS codecs.
+#[cfg(target_os = "windows")]
+fn decode_via_wic(path: &Path, format_name: &str) -> Result<DecodedImage> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory,
+        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::Win32::Foundation::GENERIC_READ;
+    use windows_core::PCWSTR;
+
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = factory.CreateDecoderFromFilename(
+            PCWSTR(wide_path.as_ptr()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let mut width = 0u32;
+        let mut height = 0u32;
+        frame.GetSize(&mut width, &mut height)?;
+        if width == 0 || height == 0 {
+            return Err(anyhow!("WIC returned zero dimensions"));
+        }
+
+        let converter = factory.CreateFormatConverter()?;
+        converter.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppRGBA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+
+        let stride = width
+            .checked_mul(4)
+            .ok_or_else(|| anyhow!("Image stride overflow"))?;
+        let buf_len = (stride as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| anyhow!("Image buffer overflow"))?;
+        let mut pixels = vec![0u8; buf_len];
+        converter.CopyPixels(std::ptr::null(), stride, &mut pixels)?;
+
+        let rgba = RgbaImage::from_raw(width, height, pixels)
+            .ok_or_else(|| anyhow!("Failed to construct RgbaImage from WIC buffer"))?;
+        Ok(DecodedImage::from_single_rgba(
+            rgba,
+            format_name.to_string(),
+            "RGBA8 (WIC)".to_string(),
+        ))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn decode_via_wic(_path: &Path, _format_name: &str) -> Result<DecodedImage> {
+    Err(anyhow!("WIC is only available on Windows"))
+}
+
+/// Optional graceful fallback using ImageMagick (`magick`) or `ffmpeg` if installed on the system.
+fn decode_via_external_cli(path: &Path, format_name: &str) -> Result<DecodedImage> {
+    use std::process::Command;
+
+    // Try ImageMagick `magick`
+    if let Ok(output) = Command::new("magick")
+        .arg(path)
+        .arg("-auto-orient")
+        .arg("png:-")
+        .output()
+    {
+        if output.status.success() && !output.stdout.is_empty() {
+            if let Ok(dyn_img) = image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
+            {
+                return Ok(DecodedImage::from_single_rgba(
+                    dyn_img.into_rgba8(),
+                    format_name.to_string(),
+                    "RGBA8 (ImageMagick)".to_string(),
+                ));
+            }
+        }
+    }
+
+    // Try `ffmpeg`
+    if let Ok(output) = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
+        .output()
+    {
+        if output.status.success() && !output.stdout.is_empty() {
+            if let Ok(dyn_img) = image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
+            {
+                return Ok(DecodedImage::from_single_rgba(
+                    dyn_img.into_rgba8(),
+                    format_name.to_string(),
+                    "RGBA8 (FFmpeg)".to_string(),
+                ));
+            }
+        }
+    }
+
+    Err(anyhow!("External CLI decoder unavailable"))
 }
 
 /// Decode a lightweight thumbnail for the bottom gallery strip.
 pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<RenderImage>> {
+    let ext = file_ext_lower(path);
+    if ext == "svg" || ext == "svgz" {
+        let decoded = decode_svg_file(path, max_w.max(max_h))?;
+        return Ok(decoded.render_image);
+    }
+
+    if WIC_PREFERRED_EXTENSIONS.contains(&ext.as_str()) || RAW_EXTENSIONS.contains(&ext.as_str()) {
+        let decoded = decode_image_file(path)?;
+        let first = decoded
+            .rgba_frames
+            .first()
+            .ok_or_else(|| anyhow!("Empty image"))?;
+        let thumb = DynamicImage::ImageRgba8(first.0.clone()).resize(
+            max_w,
+            max_h,
+            FilterType::Triangle,
+        );
+        let mut bgra = thumb.into_rgba8();
+        rgba_to_bgra_in_place(&mut bgra);
+        let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
+        frames.push(Frame::from_parts(
+            bgra,
+            0,
+            0,
+            Delay::from_numer_denom_ms(100, 1),
+        ));
+        return Ok(Arc::new(RenderImage::new(frames)));
+    }
+
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder

@@ -1,0 +1,331 @@
+//! Native Windows window-management & Explorer integration helpers:
+//! - Always-on-Top (`HWND_TOPMOST`)
+//! - True Frameless Mode (`F11`, toggles Win32 caption & frame)
+//! - Window Fit (`F9`, resizes & centers window to match image within monitor work area)
+//! - Per-user HKCU Explorer context menu & file association registration (no Admin required)
+
+use anyhow::Result;
+use gpui::Window;
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use anyhow::{Result, anyhow};
+    use gpui::Window;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    use std::process::Command;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+        WS_THICKFRAME,
+    };
+
+    fn hwnd_from_window(window: &Window) -> Option<HWND> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => {
+                let raw = win32.hwnd.get() as *mut c_void;
+                Some(HWND(raw))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn set_always_on_top(window: &Window, topmost: bool) {
+        let Some(hwnd) = hwnd_from_window(window) else {
+            return;
+        };
+        let insert_after = if topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    pub fn set_frameless_mode(window: &Window, frameless: bool) {
+        let Some(hwnd) = hwnd_from_window(window) else {
+            return;
+        };
+        let chrome_mask = (WS_CAPTION.0
+            | WS_THICKFRAME.0
+            | WS_MINIMIZEBOX.0
+            | WS_MAXIMIZEBOX.0
+            | WS_SYSMENU.0) as isize;
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let new_style = if frameless {
+                style & !chrome_mask
+            } else {
+                style | chrome_mask
+            };
+            SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
+    }
+
+    /// Resize the window to tightly fit `desired_client_w x desired_client_h` (logical px),
+    /// clamped cleanly inside the current monitor's work area and centered around its current center.
+    pub fn fit_window_to_client_size(
+        window: &Window,
+        desired_client_w: f32,
+        desired_client_h: f32,
+    ) {
+        let Some(hwnd) = hwnd_from_window(window) else {
+            return;
+        };
+        let scale = window.scale_factor();
+        let target_client_w = (desired_client_w * scale).round() as i32;
+        let target_client_h = (desired_client_h * scale).round() as i32;
+
+        unsafe {
+            let mut win_rect = RECT::default();
+            let mut cli_rect = RECT::default();
+            if GetWindowRect(hwnd, &mut win_rect).is_err()
+                || GetClientRect(hwnd, &mut cli_rect).is_err()
+            {
+                return;
+            }
+
+            let nc_w = (win_rect.right - win_rect.left) - (cli_rect.right - cli_rect.left);
+            let nc_h = (win_rect.bottom - win_rect.top) - (cli_rect.bottom - cli_rect.top);
+
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let work = if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                mi.rcWork
+            } else {
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1040,
+                }
+            };
+
+            let max_w = ((work.right - work.left) as f32 * 0.94) as i32;
+            let max_h = ((work.bottom - work.top) as f32 * 0.94) as i32;
+            let min_w = (420.0 * scale) as i32;
+            let min_h = (300.0 * scale) as i32;
+
+            let new_w = (target_client_w + nc_w).clamp(min_w, max_w);
+            let new_h = (target_client_h + nc_h).clamp(min_h, max_h);
+
+            // Keep centered on current window center, clamped inside work area
+            let cur_cx = (win_rect.left + win_rect.right) / 2;
+            let cur_cy = (win_rect.top + win_rect.bottom) / 2;
+            let mut new_x = cur_cx - new_w / 2;
+            let mut new_y = cur_cy - new_h / 2;
+            new_x = new_x.clamp(work.left, (work.right - new_w).max(work.left));
+            new_y = new_y.clamp(work.top, (work.bottom - new_h).max(work.top));
+
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                new_x,
+                new_y,
+                new_w,
+                new_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    fn run_reg(args: &[&str]) -> Result<()> {
+        let status = Command::new("reg.exe").args(args).status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(anyhow!("reg.exe exited with {:?}", status.code()))
+        }
+    }
+
+    /// Register per-user HKCU Explorer context menu + file associations (no UAC needed).
+    pub fn register_windows_integration() -> Result<()> {
+        let exe = std::env::current_exe()?;
+        let exe_str = exe.to_string_lossy().to_string();
+        let open_cmd = format!("\"{}\" \"%1\"", exe_str);
+        let icon_val = format!("\"{}\",0", exe_str);
+
+        // 1. ProgID: HKCU\Software\Classes\Simage.Image
+        run_reg(&[
+            "add",
+            r"HKCU\Software\Classes\Simage.Image",
+            "/ve",
+            "/d",
+            "Simage Image",
+            "/f",
+        ])?;
+        run_reg(&[
+            "add",
+            r"HKCU\Software\Classes\Simage.Image\DefaultIcon",
+            "/ve",
+            "/d",
+            &icon_val,
+            "/f",
+        ])?;
+        run_reg(&[
+            "add",
+            r"HKCU\Software\Classes\Simage.Image\shell\open\command",
+            "/ve",
+            "/d",
+            &open_cmd,
+            "/f",
+        ])?;
+
+        // 2. Application entry in HKCU\Software\Classes\Applications\simage.exe
+        run_reg(&[
+            "add",
+            r"HKCU\Software\Classes\Applications\simage.exe",
+            "/v",
+            "FriendlyAppName",
+            "/d",
+            "Simage",
+            "/f",
+        ])?;
+        run_reg(&[
+            "add",
+            r"HKCU\Software\Classes\Applications\simage.exe\shell\open\command",
+            "/ve",
+            "/d",
+            &open_cmd,
+            "/f",
+        ])?;
+
+        // 3. Context menu for all image files + directories
+        for key in [
+            r"HKCU\Software\Classes\SystemFileAssociations\image\shell\Simage",
+            r"HKCU\Software\Classes\Directory\shell\Simage",
+        ] {
+            run_reg(&["add", key, "/ve", "/d", "Open with Simage", "/f"])?;
+            run_reg(&["add", key, "/v", "Icon", "/d", &icon_val, "/f"])?;
+            let cmd_key = format!(r"{}\command", key);
+            run_reg(&["add", &cmd_key, "/ve", "/d", &open_cmd, "/f"])?;
+        }
+
+        // 4. OpenWithProgids + Capabilities for Windows Default Apps
+        let cap_base = r"HKCU\Software\Simage\Capabilities";
+        run_reg(&[
+            "add",
+            cap_base,
+            "/v",
+            "ApplicationName",
+            "/d",
+            "Simage",
+            "/f",
+        ])?;
+        run_reg(&[
+            "add",
+            cap_base,
+            "/v",
+            "ApplicationDescription",
+            "/d",
+            "Fast GPU-accelerated image viewer inspired by ImageGlass",
+            "/f",
+        ])?;
+        run_reg(&[
+            "add",
+            r"HKCU\Software\RegisteredApplications",
+            "/v",
+            "Simage",
+            "/d",
+            r"Software\Simage\Capabilities",
+            "/f",
+        ])?;
+
+        let assoc_exts = [
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tif", ".tiff", ".svg",
+            ".avif", ".heic", ".heif", ".dng", ".cr2", ".nef", ".arw", ".qoi", ".tga",
+        ];
+        let fa_key = format!(r"{}\FileAssociations", cap_base);
+        for ext in assoc_exts {
+            let owp_key = format!(r"HKCU\Software\Classes\{}\OpenWithProgids", ext);
+            let _ = run_reg(&["add", &owp_key, "/v", "Simage.Image", "/t", "REG_NONE", "/f"]);
+            let _ = run_reg(&["add", &fa_key, "/v", ext, "/d", "Simage.Image", "/f"]);
+        }
+
+        Ok(())
+    }
+
+    /// Remove per-user HKCU Explorer context menu & file associations.
+    pub fn unregister_windows_integration() -> Result<()> {
+        for key in [
+            r"HKCU\Software\Classes\Simage.Image",
+            r"HKCU\Software\Classes\Applications\simage.exe",
+            r"HKCU\Software\Classes\SystemFileAssociations\image\shell\Simage",
+            r"HKCU\Software\Classes\Directory\shell\Simage",
+            r"HKCU\Software\Simage",
+        ] {
+            let _ = run_reg(&["delete", key, "/f"]);
+        }
+        let _ = run_reg(&[
+            "delete",
+            r"HKCU\Software\RegisteredApplications",
+            "/v",
+            "Simage",
+            "/f",
+        ]);
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod imp {
+    use anyhow::Result;
+    use gpui::Window;
+    pub fn set_always_on_top(_window: &Window, _topmost: bool) {}
+    pub fn set_frameless_mode(_window: &Window, _frameless: bool) {}
+    pub fn fit_window_to_client_size(_window: &Window, _w: f32, _h: f32) {}
+    pub fn register_windows_integration() -> Result<()> {
+        Ok(())
+    }
+    pub fn unregister_windows_integration() -> Result<()> {
+        Ok(())
+    }
+}
+
+pub fn set_always_on_top(window: &Window, topmost: bool) {
+    imp::set_always_on_top(window, topmost);
+}
+
+pub fn set_frameless_mode(window: &Window, frameless: bool) {
+    imp::set_frameless_mode(window, frameless);
+}
+
+pub fn fit_window_to_client_size(window: &Window, desired_client_w: f32, desired_client_h: f32) {
+    imp::fit_window_to_client_size(window, desired_client_w, desired_client_h);
+}
+
+pub fn register_windows_integration() -> Result<()> {
+    imp::register_windows_integration()
+}
+
+pub fn unregister_windows_integration() -> Result<()> {
+    imp::unregister_windows_integration()
+}

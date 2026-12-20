@@ -1,10 +1,11 @@
+use crate::i18n::{Strings, shortcuts_list};
 use crate::library::format_file_size;
-use crate::theme::{Theme, ThemeMode};
-use crate::viewer::{ImageViewer, ZoomMode};
+use crate::theme::Theme;
+use crate::viewer::{CropAspect, ImageViewer, ZoomMode};
 use gpui::{
     AnyElement, Bounds, Context, CursorStyle, ExternalPaths, Hsla, IntoElement, MouseButton,
     ObjectFit, Pixels, Point, SharedString, Size, Window, canvas, div, fill, img, prelude::*, px,
-    rgba, size,
+    rgba, size, svg,
 };
 
 const TOOLBAR_HEIGHT: f32 = 44.0;
@@ -18,6 +19,7 @@ pub fn render_viewer(
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
     let theme = viewer.theme();
+    let s = viewer.s();
     let vp = window.viewport_size();
 
     let toolbar_h = if viewer.show_toolbar && !viewer.frameless_mode {
@@ -46,6 +48,7 @@ pub fn render_viewer(
     let canvas_h = (f32::from(vp.height) - toolbar_h - gallery_h - status_h).max(100.0);
     let canvas_size = size(px(canvas_w), px(canvas_h));
     viewer.last_canvas_size = canvas_size;
+    viewer.last_canvas_origin = Point::new(px(0.0), px(toolbar_h));
 
     let effective_zoom = viewer.effective_zoom(canvas_size);
 
@@ -67,7 +70,7 @@ pub fn render_viewer(
         }))
         // 1. Top Toolbar
         .when(viewer.show_toolbar && !viewer.frameless_mode, |el| {
-            el.child(render_toolbar(viewer, theme, effective_zoom, cx))
+            el.child(render_toolbar(viewer, theme, s, effective_zoom, cx))
         })
         // 2. Main workspace (Canvas + optional Info drawer)
         .child(
@@ -77,9 +80,16 @@ pub fn render_viewer(
                 .flex()
                 .flex_row()
                 .relative()
-                .child(render_canvas(viewer, theme, canvas_size, effective_zoom, cx))
+                .child(render_canvas(
+                    viewer,
+                    theme,
+                    s,
+                    canvas_size,
+                    effective_zoom,
+                    cx,
+                ))
                 .when(viewer.show_info && !viewer.frameless_mode, |el| {
-                    el.child(render_info_panel(viewer, theme, effective_zoom, cx))
+                    el.child(render_info_panel(viewer, theme, s, effective_zoom, cx))
                 }),
         )
         // 3. Bottom Thumbnail Gallery
@@ -89,22 +99,17 @@ pub fn render_viewer(
         )
         // 4. Bottom Status Bar
         .when(!viewer.frameless_mode, |el| {
-            el.child(render_status_bar(viewer, theme, effective_zoom))
+            el.child(render_status_bar(viewer, theme, s, effective_zoom))
         })
-        // 5. Shortcuts Help Overlay
-        .when(viewer.show_help, |el| render_help_overlay(theme, cx).into_any_element().into_any().pipe(|overlay| el.child(overlay)))
+        // 5. Shortcuts & System Integration Overlay
+        .when(viewer.show_help, |el| {
+            el.child(render_help_overlay(viewer, theme, s, cx))
+        })
 }
 
-trait PipeExt: Sized {
-    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
-        f(self)
-    }
-}
-impl<T> PipeExt for T {}
-
-fn toolbar_button(
+fn icon_btn(
     id: &'static str,
-    label: impl Into<SharedString>,
+    icon_path: &'static str,
     active: bool,
     danger: bool,
     theme: Theme,
@@ -114,7 +119,7 @@ fn toolbar_button(
     } else {
         rgba(0x00000000).into()
     };
-    let text_color = if active {
+    let fg = if active {
         theme.accent
     } else if danger {
         theme.danger
@@ -129,41 +134,70 @@ fn toolbar_button(
 
     div()
         .id(id)
+        .w(px(30.0))
         .h(px(30.0))
-        .px(px(9.0))
         .rounded(px(6.0))
         .flex()
         .items_center()
         .justify_center()
         .bg(bg)
-        .text_color(text_color)
+        .cursor(CursorStyle::PointingHand)
+        .hover(move |st| st.bg(hover_bg))
+        .child(svg().path(icon_path).size(px(15.0)).text_color(fg))
+}
+
+fn text_btn(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    active: bool,
+    theme: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let bg = if active {
+        theme.accent_soft
+    } else {
+        rgba(0x00000000).into()
+    };
+    let fg = if active { theme.accent } else { theme.text };
+    let hover_bg = if active {
+        theme.accent_soft
+    } else {
+        theme.surface_hover
+    };
+
+    div()
+        .id(id)
+        .h(px(30.0))
+        .px(px(8.0))
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .text_color(fg)
         .text_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
         .cursor(CursorStyle::PointingHand)
-        .hover(move |s| s.bg(hover_bg))
+        .hover(move |st| st.bg(hover_bg))
         .child(label.into())
 }
 
 fn toolbar_divider(theme: Theme) -> impl IntoElement {
-    div().w(px(1.0)).h(px(18.0)).mx(px(4.0)).bg(theme.border)
+    div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(theme.border)
 }
 
 fn render_toolbar(
     viewer: &ImageViewer,
     theme: Theme,
+    s: Strings,
     effective_zoom: f32,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
     let zoom_pct = format!("{:.0}%", effective_zoom * 100.0);
-    let theme_label = match viewer.theme_mode {
-        ThemeMode::Dark => "Light",
-        ThemeMode::Light => "Dark",
-    };
 
     div()
         .h(px(TOOLBAR_HEIGHT))
         .w_full()
-        .px(px(10.0))
+        .px(px(8.0))
         .bg(theme.toolbar_bg)
         .border_b_1()
         .border_color(theme.border)
@@ -180,66 +214,82 @@ fn render_toolbar(
                 .items_center()
                 .gap(px(2.0))
                 .child(
-                    toolbar_button("btn-open", "Open", false, false, theme).on_click(
+                    icon_btn("btn-open", "icons/open.svg", false, false, theme).on_click(
                         cx.listener(|this, _, window, cx| this.open_file_dialog(window, cx)),
                     ),
                 )
                 .child(
-                    toolbar_button("btn-folder", "Folder", false, false, theme).on_click(
+                    icon_btn("btn-folder", "icons/folder.svg", false, false, theme).on_click(
                         cx.listener(|this, _, window, cx| this.open_folder_dialog(window, cx)),
+                    ),
+                )
+                .child(
+                    icon_btn("btn-save", "icons/save.svg", false, false, theme).on_click(
+                        cx.listener(|this, _, window, cx| this.save_as_dialog(false, window, cx)),
                     ),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    toolbar_button("btn-prev", "◀", false, false, theme).on_click(
+                    icon_btn("btn-prev", "icons/prev.svg", false, false, theme).on_click(
                         cx.listener(|this, _, window, cx| this.prev_image(window, cx)),
                     ),
                 )
                 .child(
-                    toolbar_button("btn-next", "▶", false, false, theme).on_click(
+                    icon_btn("btn-next", "icons/next.svg", false, false, theme).on_click(
                         cx.listener(|this, _, window, cx| this.next_image(window, cx)),
                     ),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    toolbar_button("btn-rot-l", "↺", false, false, theme)
+                    icon_btn("btn-rot-l", "icons/rotate_left.svg", false, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.rotate_left(cx))),
                 )
                 .child(
-                    toolbar_button("btn-rot-r", "↻", false, false, theme)
+                    icon_btn("btn-rot-r", "icons/rotate_right.svg", false, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.rotate_right(cx))),
                 )
                 .child(
-                    toolbar_button("btn-flip-h", "⇄", viewer.transform.flip_h, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.flip_horizontal(cx))),
+                    icon_btn(
+                        "btn-flip-h",
+                        "icons/flip_h.svg",
+                        viewer.transform.flip_h,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.flip_horizontal(cx))),
                 )
                 .child(
-                    toolbar_button("btn-flip-v", "⇅", viewer.transform.flip_v, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.flip_vertical(cx))),
+                    icon_btn(
+                        "btn-flip-v",
+                        "icons/flip_v.svg",
+                        viewer.transform.flip_v,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.flip_vertical(cx))),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    toolbar_button("btn-zoom-out", "−", false, false, theme)
+                    icon_btn("btn-zoom-out", "icons/zoom_out.svg", false, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.8, cx))),
                 )
                 .child(
-                    toolbar_button(
+                    text_btn(
                         "btn-zoom-pct",
                         zoom_pct,
                         viewer.zoom_mode == ZoomMode::ActualSize,
-                        false,
                         theme,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.set_actual_size(cx))),
                 )
                 .child(
-                    toolbar_button("btn-zoom-in", "+", false, false, theme)
+                    icon_btn("btn-zoom-in", "icons/zoom_in.svg", false, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.25, cx))),
                 )
                 .child(
-                    toolbar_button(
+                    icon_btn(
                         "btn-fit",
-                        "Fit",
+                        "icons/fit.svg",
                         viewer.zoom_mode == ZoomMode::FitToWindow,
                         false,
                         theme,
@@ -247,22 +297,43 @@ fn render_toolbar(
                     .on_click(cx.listener(|this, _, _, cx| this.set_fit_to_window(cx))),
                 )
                 .child(
-                    toolbar_button("btn-lock", "Lock", viewer.zoom_locked, false, theme)
+                    icon_btn("btn-winfit", "icons/window_fit.svg", false, false, theme).on_click(
+                        cx.listener(|this, _, window, cx| this.fit_window_to_image(window, cx)),
+                    ),
+                )
+                .child(
+                    icon_btn("btn-lock", "icons/lock.svg", viewer.zoom_locked, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_zoom_lock(cx))),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    toolbar_button("btn-checker", "Grid", viewer.show_checkerboard, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_checkerboard(cx))),
+                    icon_btn("btn-crop", "icons/crop.svg", viewer.crop_mode, false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_crop_mode(cx))),
                 )
                 .child(
-                    toolbar_button(
+                    icon_btn(
+                        "btn-picker",
+                        "icons/pipette.svg",
+                        viewer.color_picker_mode,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_color_picker(cx))),
+                )
+                .child(
+                    icon_btn(
+                        "btn-checker",
+                        "icons/grid.svg",
+                        viewer.show_checkerboard,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_checkerboard(cx))),
+                )
+                .child(
+                    icon_btn(
                         "btn-slideshow",
-                        if viewer.slideshow_active {
-                            "Stop"
-                        } else {
-                            "Slide"
-                        },
+                        "icons/play.svg",
                         viewer.slideshow_active,
                         false,
                         theme,
@@ -278,31 +349,81 @@ fn render_toolbar(
                 .items_center()
                 .gap(px(2.0))
                 .child(
-                    toolbar_button("btn-gallery", "Gallery", viewer.show_gallery, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_gallery(cx))),
+                    icon_btn(
+                        "btn-pin",
+                        "icons/pin.svg",
+                        viewer.always_on_top,
+                        false,
+                        theme,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_always_on_top(window, cx)),
+                    ),
                 )
                 .child(
-                    toolbar_button("btn-info", "Info", viewer.show_info, false, theme)
+                    icon_btn(
+                        "btn-frameless",
+                        "icons/frameless.svg",
+                        viewer.frameless_mode,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_frameless(window, cx))),
+                )
+                .child(
+                    icon_btn(
+                        "btn-gallery",
+                        "icons/gallery.svg",
+                        viewer.show_gallery,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_gallery(cx))),
+                )
+                .child(
+                    icon_btn("btn-info", "icons/info.svg", viewer.show_info, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_info(cx))),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    toolbar_button("btn-reveal", "Explorer", false, false, theme)
+                    icon_btn("btn-reveal", "icons/explorer.svg", false, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.reveal_current(cx))),
                 )
                 .child(
-                    toolbar_button("btn-trash", "Delete", false, true, theme).on_click(
+                    icon_btn("btn-trash", "icons/trash.svg", false, true, theme).on_click(
                         cx.listener(|this, _, window, cx| this.trash_current(window, cx)),
                     ),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    toolbar_button("btn-theme", theme_label, false, false, theme)
+                    text_btn("btn-lang", viewer.language.short_label(), false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
+                )
+                .child(
+                    icon_btn("btn-theme", "icons/sun_moon.svg", false, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
                 )
                 .child(
-                    toolbar_button("btn-help", "?", viewer.show_help, false, theme)
+                    icon_btn("btn-help", "icons/help.svg", viewer.show_help, false, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_help(cx))),
+                )
+                .child(
+                    // Subtle mode label hint when Crop or Color Picker is active
+                    div().when(viewer.crop_mode || viewer.color_picker_mode, |el| {
+                        let txt = if viewer.crop_mode {
+                            s.crop
+                        } else {
+                            s.color_picker
+                        };
+                        el.ml(px(4.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(theme.accent_soft)
+                            .text_xs()
+                            .text_color(theme.accent)
+                            .child(txt)
+                    }),
                 ),
         )
 }
@@ -316,14 +437,11 @@ fn render_checkerboard(light: Hsla, dark: Hsla) -> impl IntoElement {
             if w <= 0.0 || h <= 0.0 {
                 return;
             }
-            // Adaptive tile size so huge zoomed images stay fast
             let min_tile = (w.max(h) / 96.0).max(12.0);
             let tile = min_tile.ceil();
 
-            // Paint base dark background
             window.paint_quad(fill(bounds, dark));
 
-            // Paint alternating light squares
             let cols = (w / tile).ceil() as usize;
             let rows = (h / tile).ceil() as usize;
             let ox = f32::from(bounds.origin.x);
@@ -332,8 +450,7 @@ fn render_checkerboard(light: Hsla, dark: Hsla) -> impl IntoElement {
             for r in 0..rows {
                 let y = oy + (r as f32) * tile;
                 let cell_h = (oy + h - y).min(tile);
-                let start_col = r % 2;
-                let mut c = start_col;
+                let mut c = r % 2;
                 while c < cols {
                     let x = ox + (c as f32) * tile;
                     let cell_w = (ox + w - x).min(tile);
@@ -351,11 +468,14 @@ fn render_checkerboard(light: Hsla, dark: Hsla) -> impl IntoElement {
 fn render_canvas(
     viewer: &ImageViewer,
     theme: Theme,
+    s: Strings,
     canvas_size: Size<Pixels>,
     effective_zoom: f32,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
-    let cursor = if viewer.is_dragging {
+    let cursor = if viewer.crop_mode || viewer.color_picker_mode {
+        CursorStyle::Crosshair
+    } else if viewer.is_dragging {
         CursorStyle::ClosedHand
     } else if viewer.current.is_some() {
         CursorStyle::OpenHand
@@ -363,7 +483,7 @@ fn render_canvas(
         CursorStyle::Arrow
     };
 
-    let has_multiple = viewer.library.len() > 1;
+    let has_multiple = viewer.library.len() > 1 && !viewer.crop_mode;
 
     div()
         .id("simage-canvas")
@@ -377,15 +497,16 @@ fn render_canvas(
         .on_mouse_down(MouseButton::Left, cx.listener(ImageViewer::handle_mouse_down))
         .on_mouse_move(cx.listener(ImageViewer::handle_mouse_move))
         .on_mouse_up(MouseButton::Left, cx.listener(ImageViewer::handle_mouse_up))
-        // Main content: Image / Error / Loading / Welcome
+        // Main content
         .child(render_canvas_content(
             viewer,
             theme,
+            s,
             canvas_size,
             effective_zoom,
             cx,
         ))
-        // Floating Prev / Next buttons on left/right edges
+        // Floating Prev / Next buttons on edges
         .when(has_multiple, |el| {
             el.child(
                 div()
@@ -397,7 +518,7 @@ fn render_canvas(
                     .h(px(48.0))
                     .rounded(px(8.0))
                     .bg(rgba(0x00000044))
-                    .hover(|s| s.bg(rgba(0x00000088)))
+                    .hover(|st| st.bg(rgba(0x00000088)))
                     .text_color(gpui::white())
                     .text_xl()
                     .flex()
@@ -418,7 +539,7 @@ fn render_canvas(
                     .h(px(48.0))
                     .rounded(px(8.0))
                     .bg(rgba(0x00000044))
-                    .hover(|s| s.bg(rgba(0x00000088)))
+                    .hover(|st| st.bg(rgba(0x00000088)))
                     .text_color(gpui::white())
                     .text_xl()
                     .flex()
@@ -429,6 +550,14 @@ fn render_canvas(
                     .on_click(cx.listener(|this, _, window, cx| this.next_image(window, cx)))
                     .child("›"),
             )
+        })
+        // Floating Color Picker HUD
+        .when(viewer.color_picker_mode, |el| {
+            el.child(render_color_picker_hud(viewer, theme, s, cx))
+        })
+        // Floating Crop Action Bar
+        .when(viewer.crop_mode, |el| {
+            el.child(render_crop_bar(viewer, theme, s, cx))
         })
         // Toast notification banner
         .when_some(viewer.toast_message.clone(), |el, msg| {
@@ -461,6 +590,7 @@ fn render_canvas(
 fn render_canvas_content(
     viewer: &ImageViewer,
     theme: Theme,
+    s: Strings,
     canvas_size: Size<Pixels>,
     effective_zoom: f32,
     cx: &mut Context<ImageViewer>,
@@ -481,7 +611,7 @@ fn render_canvas_content(
                     .bg(theme.panel_bg)
                     .border_1()
                     .border_color(theme.danger)
-                    .max_w(px(480.0))
+                    .max_w(px(520.0))
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
@@ -490,9 +620,14 @@ fn render_canvas_content(
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.danger)
-                            .child("Unable to Display Image"),
+                            .child(s.error_title),
                     )
-                    .child(div().text_xs().text_color(theme.text_muted).child(err.clone())),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child(err.clone()),
+                    ),
             )
             .into_any_element();
     }
@@ -506,6 +641,20 @@ fn render_canvas_content(
         let left = (cw - disp_w) * 0.5 + f32::from(viewer.pan_offset.x);
         let top = (ch - disp_h) * 0.5 + f32::from(viewer.pan_offset.y);
 
+        let crop_box_ui = if viewer.crop_mode {
+            viewer.crop_selection.map(|rect| {
+                let scale_x = disp_w / (current.display_width.max(1) as f32);
+                let scale_y = disp_h / (current.display_height.max(1) as f32);
+                let bx = rect.x as f32 * scale_x;
+                let by = rect.y as f32 * scale_y;
+                let bw = rect.width as f32 * scale_x;
+                let bh = rect.height as f32 * scale_y;
+                (bx, by, bw, bh, rect.width, rect.height)
+            })
+        } else {
+            None
+        };
+
         return div()
             .size_full()
             .relative()
@@ -518,22 +667,86 @@ fn render_canvas_content(
                     .h(px(disp_h))
                     .shadow_lg()
                     .when(viewer.show_checkerboard, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .child(render_checkerboard(
-                                    theme.checker_light,
-                                    theme.checker_dark,
-                                )),
-                        )
+                        el.child(div().absolute().inset_0().child(render_checkerboard(
+                            theme.checker_light,
+                            theme.checker_dark,
+                        )))
                     })
                     .child(
                         img(current.render_image.clone())
                             .w(px(disp_w))
                             .h(px(disp_h))
                             .object_fit(ObjectFit::Fill),
-                    ),
+                    )
+                    // Crop visual mask + selection box
+                    .when_some(crop_box_ui, |el, (bx, by, bw, bh, pw, ph)| {
+                        let mask = rgba(0x00000088);
+                        el
+                            // Top mask
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .w(px(disp_w))
+                                    .h(px(by.max(0.0)))
+                                    .bg(mask),
+                            )
+                            // Bottom mask
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(by + bh))
+                                    .w(px(disp_w))
+                                    .h(px((disp_h - by - bh).max(0.0)))
+                                    .bg(mask),
+                            )
+                            // Left mask
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(by))
+                                    .w(px(bx.max(0.0)))
+                                    .h(px(bh))
+                                    .bg(mask),
+                            )
+                            // Right mask
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(bx + bw))
+                                    .top(px(by))
+                                    .w(px((disp_w - bx - bw).max(0.0)))
+                                    .h(px(bh))
+                                    .bg(mask),
+                            )
+                            // Selection frame + size badge
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(bx))
+                                    .top(px(by))
+                                    .w(px(bw))
+                                    .h(px(bh))
+                                    .border_2()
+                                    .border_color(theme.accent)
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(4.0))
+                                            .left(px(4.0))
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(theme.overlay_bg)
+                                            .text_xs()
+                                            .text_color(gpui::white())
+                                            .child(format!("{} × {} px", pw, ph)),
+                                    ),
+                            )
+                    }),
             )
             .when(viewer.loading_path.is_some(), |el| {
                 el.child(
@@ -547,7 +760,7 @@ fn render_canvas_content(
                         .bg(theme.overlay_bg)
                         .text_color(gpui::white())
                         .text_xs()
-                        .child("Loading..."),
+                        .child(s.loading),
                 )
             })
             .into_any_element();
@@ -561,11 +774,11 @@ fn render_canvas_content(
             .justify_center()
             .text_sm()
             .text_color(theme.text_muted)
-            .child("Decoding image...")
+            .child(s.decoding)
             .into_any_element();
     }
 
-    // Empty / Welcome Screen
+    // Welcome Screen
     div()
         .size_full()
         .flex()
@@ -575,7 +788,7 @@ fn render_canvas_content(
         .gap(px(18.0))
         .child(
             div()
-                .w(px(460.0))
+                .w(px(500.0))
                 .p(px(32.0))
                 .rounded(px(14.0))
                 .bg(theme.panel_bg)
@@ -598,7 +811,7 @@ fn render_canvas_content(
                         .text_sm()
                         .text_color(theme.text_muted)
                         .text_center()
-                        .child("GPU-accelerated image viewer inspired by ImageGlass.\nDrop an image or folder here to start viewing."),
+                        .child(s.welcome_subtitle),
                 )
                 .child(
                     div()
@@ -620,7 +833,7 @@ fn render_canvas_content(
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_file_dialog(window, cx)
                                 }))
-                                .child("Open Image (Ctrl+O)"),
+                                .child(s.welcome_open_image),
                         )
                         .child(
                             div()
@@ -629,7 +842,7 @@ fn render_canvas_content(
                                 .py(px(9.0))
                                 .rounded(px(8.0))
                                 .bg(theme.surface)
-                                .hover(move |s| s.bg(theme.surface_hover))
+                                .hover(move |st| st.bg(theme.surface_hover))
                                 .text_color(theme.text)
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::MEDIUM)
@@ -637,7 +850,7 @@ fn render_canvas_content(
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_folder_dialog(window, cx)
                                 }))
-                                .child("Open Folder"),
+                                .child(s.welcome_open_folder),
                         ),
                 )
                 .child(
@@ -652,11 +865,281 @@ fn render_canvas_content(
                         .gap(px(4.0))
                         .text_xs()
                         .text_color(theme.text_muted)
-                        .child("← / → / Space: Navigate   •   Scroll / + / −: Zoom   •   Drag: Pan")
-                        .child("R / H / V: Rotate & Flip   •   B: Checkerboard   •   G: Gallery   •   ?: Help"),
+                        .child(s.welcome_hint_1)
+                        .child(s.welcome_hint_2),
                 ),
         )
         .into_any_element()
+}
+
+fn render_crop_bar(
+    viewer: &ImageViewer,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    let ratios = [
+        (CropAspect::Free, s.crop_free),
+        (CropAspect::Square1x1, "1:1"),
+        (CropAspect::Ratio4x3, "4:3"),
+        (CropAspect::Ratio16x9, "16:9"),
+        (CropAspect::Ratio3x2, "3:2"),
+    ];
+
+    div()
+        .absolute()
+        .bottom(px(18.0))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded(px(10.0))
+                .bg(theme.panel_bg)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_lg()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(div().text_xs().text_color(theme.text_muted).child(
+                    match viewer.crop_selection {
+                        Some(r) => format!("{} × {}", r.width, r.height),
+                        None => s.crop_hint.to_string(),
+                    },
+                ))
+                .child(toolbar_divider(theme))
+                .children(ratios.into_iter().enumerate().map(|(i, (aspect, label))| {
+                    let active = viewer.crop_aspect == aspect;
+                    div()
+                        .id(("crop-ratio", i))
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(if active {
+                            theme.accent_soft
+                        } else {
+                            theme.surface
+                        })
+                        .text_color(if active { theme.accent } else { theme.text })
+                        .text_xs()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_crop_aspect(aspect, cx);
+                        }))
+                        .child(label)
+                }))
+                .child(toolbar_divider(theme))
+                .child(
+                    div()
+                        .id("crop-apply-btn")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(theme.accent)
+                        .text_color(gpui::white())
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| this.apply_crop(cx)))
+                        .child(s.crop_apply),
+                )
+                .child(
+                    div()
+                        .id("crop-save-btn")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface)
+                        .hover(move |st| st.bg(theme.surface_hover))
+                        .text_color(theme.text)
+                        .text_xs()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_as_dialog(true, window, cx)
+                        }))
+                        .child(s.crop_save_as),
+                )
+                .child(
+                    div()
+                        .id("crop-cancel-btn")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface)
+                        .hover(move |st| st.bg(theme.surface_hover))
+                        .text_color(theme.text_muted)
+                        .text_xs()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_crop_mode(cx)))
+                        .child(s.crop_cancel),
+                ),
+        )
+}
+
+fn render_color_picker_hud(
+    viewer: &ImageViewer,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(px(14.0))
+        .left(px(14.0))
+        .w(px(260.0))
+        .p(px(12.0))
+        .rounded(px(10.0))
+        .bg(theme.panel_bg)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(s.picker_title),
+                )
+                .child(
+                    div()
+                        .id("picker-close")
+                        .px(px(5.0))
+                        .rounded(px(4.0))
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .hover(move |st| st.bg(theme.surface_hover))
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_color_picker(cx)))
+                        .child("✕"),
+                ),
+        )
+        .child(match viewer.picked_color {
+            Some(c) => {
+                let hex = c.hex();
+                let rgb_s = c.rgb_str();
+                let hsl_s = c.hsl_str();
+                let hex_copy = hex.clone();
+                let rgb_copy = rgb_s.clone();
+                let hsl_copy = hsl_s.clone();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .w(px(42.0))
+                                    .h(px(42.0))
+                                    .rounded(px(8.0))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(c.gpui_color()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child(hex),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(format!("X: {}  Y: {}", c.x, c.y)),
+                                    ),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(theme.text).child(rgb_s))
+                    .child(div().text_xs().text_color(theme.text_muted).child(hsl_s))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .mt(px(2.0))
+                            .child(
+                                div()
+                                    .id("copy-hex-btn")
+                                    .flex_1()
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.surface)
+                                    .hover(move |st| st.bg(theme.surface_hover))
+                                    .text_xs()
+                                    .text_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_color_text(hex_copy.clone(), cx);
+                                    }))
+                                    .child(s.picker_copy_hex),
+                            )
+                            .child(
+                                div()
+                                    .id("copy-rgb-btn")
+                                    .flex_1()
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.surface)
+                                    .hover(move |st| st.bg(theme.surface_hover))
+                                    .text_xs()
+                                    .text_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_color_text(rgb_copy.clone(), cx);
+                                    }))
+                                    .child(s.picker_copy_rgb),
+                            )
+                            .child(
+                                div()
+                                    .id("copy-hsl-btn")
+                                    .flex_1()
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.surface)
+                                    .hover(move |st| st.bg(theme.surface_hover))
+                                    .text_xs()
+                                    .text_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_color_text(hsl_copy.clone(), cx);
+                                    }))
+                                    .child(s.picker_copy_hsl),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            None => div()
+                .text_xs()
+                .text_color(theme.text_muted)
+                .child(s.picker_hint)
+                .into_any_element(),
+        })
 }
 
 fn info_row(label: &'static str, value: impl Into<SharedString>, theme: Theme) -> impl IntoElement {
@@ -687,6 +1170,7 @@ fn info_row(label: &'static str, value: impl Into<SharedString>, theme: Theme) -
 fn render_info_panel(
     viewer: &ImageViewer,
     theme: Theme,
+    s: Strings,
     effective_zoom: f32,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
@@ -713,7 +1197,7 @@ fn render_info_panel(
                     div()
                         .text_sm()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Image Properties"),
+                        .child(s.info_title),
                 )
                 .child(
                     div()
@@ -723,7 +1207,7 @@ fn render_info_panel(
                         .rounded(px(4.0))
                         .text_xs()
                         .text_color(theme.text_muted)
-                        .hover(move |s| s.bg(theme.surface_hover))
+                        .hover(move |st| st.bg(theme.surface_hover))
                         .cursor(CursorStyle::PointingHand)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_info(cx)))
                         .child("✕"),
@@ -736,49 +1220,52 @@ fn render_info_panel(
                 let transform_desc = format!(
                     "{}°{}{}",
                     viewer.transform.rotation,
-                    if viewer.transform.flip_h { " · FlipH" } else { "" },
-                    if viewer.transform.flip_v { " · FlipV" } else { "" },
+                    if viewer.transform.flip_h {
+                        " · FlipH"
+                    } else {
+                        ""
+                    },
+                    if viewer.transform.flip_v {
+                        " · FlipV"
+                    } else {
+                        ""
+                    },
                 );
 
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(info_row("File", meta.file_name.clone(), theme))
-                    .child(info_row("Format", info.format_name.clone(), theme))
+                    .child(info_row(s.info_file, meta.file_name.clone(), theme))
+                    .child(info_row(s.info_format, info.format_name.clone(), theme))
                     .child(info_row(
-                        "Dimensions",
-                        format!("{} × {} px", info.width, info.height),
+                        s.info_dimensions,
+                        format!("{} × {} px", current.display_width, current.display_height),
                         theme,
                     ))
                     .child(info_row(
-                        "Megapixels",
+                        s.info_megapixels,
                         format!("{:.2} MP", info.megapixels()),
                         theme,
                     ))
-                    .child(info_row("Aspect Ratio", info.aspect_ratio_str(), theme))
-                    .child(info_row("Color", info.color_type.clone(), theme))
-                    .child(info_row("Frames", info.frame_count.to_string(), theme))
+                    .child(info_row(s.info_aspect_ratio, info.aspect_ratio_str(), theme))
+                    .child(info_row(s.info_color, info.color_type.clone(), theme))
+                    .child(info_row(s.info_frames, info.frame_count.to_string(), theme))
                     .child(info_row(
-                        "File Size",
+                        s.info_file_size,
                         format_file_size(meta.file_size_bytes),
                         theme,
                     ))
-                    .child(info_row("Modified", meta.modified_str.clone(), theme))
+                    .child(info_row(s.info_modified, meta.modified_str.clone(), theme))
                     .child(div().h(px(1.0)).my(px(6.0)).bg(theme.border))
                     .child(info_row(
-                        "Zoom",
+                        s.info_zoom,
                         format!("{:.0}%", effective_zoom * 100.0),
                         theme,
                     ))
-                    .child(info_row("Transform", transform_desc, theme))
+                    .child(info_row(s.info_transform, transform_desc, theme))
                     .child(div().h(px(1.0)).my(px(6.0)).bg(theme.border))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.text_muted)
-                            .child("Path"),
-                    )
+                    .child(div().text_xs().text_color(theme.text_muted).child(s.info_path))
                     .child(
                         div()
                             .text_xs()
@@ -795,19 +1282,19 @@ fn render_info_panel(
                             .py(px(6.0))
                             .rounded(px(6.0))
                             .bg(theme.surface)
-                            .hover(move |s| s.bg(theme.surface_hover))
+                            .hover(move |st| st.bg(theme.surface_hover))
                             .text_xs()
                             .text_center()
                             .cursor(CursorStyle::PointingHand)
                             .on_click(cx.listener(|this, _, _, cx| this.copy_current_path(cx)))
-                            .child("Copy Full Path (Ctrl+Shift+C)"),
+                            .child(s.copy_full_path),
                     )
                     .into_any_element()
             }
             None => div()
                 .text_xs()
                 .text_color(theme.text_muted)
-                .child("No image loaded.")
+                .child(s.no_image_loaded)
                 .into_any_element(),
         })
 }
@@ -819,7 +1306,6 @@ fn render_gallery(
 ) -> impl IntoElement {
     let total = viewer.library.len();
     let current_idx = viewer.library.current_index.unwrap_or(0);
-    // Render a centered window of thumbnails around the active image for smooth performance even in 10k-image folders
     let radius = 14usize;
     let start = current_idx.saturating_sub(radius);
     let end = (current_idx + radius + 1).min(total);
@@ -865,7 +1351,7 @@ fn render_gallery(
                 } else {
                     theme.border
                 })
-                .hover(move |s| s.border_color(theme.accent))
+                .hover(move |st| st.border_color(theme.accent))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -893,6 +1379,7 @@ fn render_gallery(
 fn render_status_bar(
     viewer: &ImageViewer,
     theme: Theme,
+    s: Strings,
     effective_zoom: f32,
 ) -> impl IntoElement {
     let left_items: Vec<String> = match &viewer.current {
@@ -910,13 +1397,13 @@ fn render_status_bar(
                 format_file_size(current.file_meta.file_size_bytes),
             ]
         }
-        None => vec!["Ready — Drop an image or press Ctrl+O".to_string()],
+        None => vec![s.ready_status.to_string()],
     };
 
     let mode_label = match viewer.zoom_mode {
-        ZoomMode::FitToWindow => "Fit",
-        ZoomMode::ActualSize => "1:1",
-        ZoomMode::Custom => "Custom",
+        ZoomMode::FitToWindow => s.fit,
+        ZoomMode::ActualSize => s.actual_size,
+        ZoomMode::Custom => s.custom_zoom,
     };
 
     div()
@@ -956,11 +1443,14 @@ fn render_status_bar(
                             .child(format!("{}°", viewer.transform.rotation)),
                     )
                 })
+                .when(viewer.always_on_top, |el| {
+                    el.child(div().text_color(theme.accent).child(s.badge_pinned))
+                })
                 .when(viewer.slideshow_active, |el| {
-                    el.child(div().text_color(theme.accent).child("SLIDESHOW"))
+                    el.child(div().text_color(theme.accent).child(s.badge_slideshow))
                 })
                 .when(viewer.zoom_locked, |el| {
-                    el.child(div().text_color(theme.accent).child("LOCKED"))
+                    el.child(div().text_color(theme.accent).child(s.badge_locked))
                 })
                 .child(div().child(mode_label))
                 .child(
@@ -972,25 +1462,13 @@ fn render_status_bar(
         )
 }
 
-fn render_help_overlay(theme: Theme, cx: &mut Context<ImageViewer>) -> impl IntoElement {
-    let shortcuts = [
-        ("Ctrl + O / Ctrl + Shift + O", "Open image / Open folder"),
-        ("← / → / Space / Backspace", "Previous / Next image"),
-        ("Home / End", "First / Last image"),
-        ("Mouse Wheel / + / −", "Zoom in / Zoom out"),
-        ("0 or F / 1 / Double-Click", "Fit to window / 100% / Toggle"),
-        ("L", "Lock zoom across images"),
-        ("R or . / Ctrl+L or ,", "Rotate clockwise / counter-clockwise"),
-        ("H / V", "Flip horizontal / vertical"),
-        ("B", "Toggle transparency checkerboard"),
-        ("G / I", "Toggle gallery strip / Info panel"),
-        ("T", "Toggle Dark / Light theme"),
-        ("S or F12", "Start / Stop slideshow"),
-        ("F11", "Toggle fullscreen frameless mode"),
-        ("F5", "Reload current image"),
-        ("Delete / Ctrl + E", "Move to Recycle Bin / Reveal in Explorer"),
-        ("F1 or ? / Esc", "Toggle help / Close overlay"),
-    ];
+fn render_help_overlay(
+    viewer: &ImageViewer,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    let shortcuts = shortcuts_list(viewer.language);
 
     div()
         .id("help-backdrop")
@@ -1003,7 +1481,7 @@ fn render_help_overlay(theme: Theme, cx: &mut Context<ImageViewer>) -> impl Into
         .on_click(cx.listener(|this, _, _, cx| this.toggle_help(cx)))
         .child(
             div()
-                .w(px(500.0))
+                .w(px(540.0))
                 .p(px(22.0))
                 .rounded(px(12.0))
                 .bg(theme.panel_bg)
@@ -1012,7 +1490,7 @@ fn render_help_overlay(theme: Theme, cx: &mut Context<ImageViewer>) -> impl Into
                 .shadow_lg()
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -1027,13 +1505,13 @@ fn render_help_overlay(theme: Theme, cx: &mut Context<ImageViewer>) -> impl Into
                             div()
                                 .text_base()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Simage Keyboard Shortcuts"),
+                                .child(s.help_title),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.text_muted)
-                                .child("Press Esc or click outside to close"),
+                                .child(s.help_close_hint),
                         ),
                 )
                 .children(shortcuts.into_iter().map(|(keys, desc)| {
@@ -1054,6 +1532,50 @@ fn render_help_overlay(theme: Theme, cx: &mut Context<ImageViewer>) -> impl Into
                                 .child(keys),
                         )
                         .child(div().text_xs().text_color(theme.text).child(desc))
-                })),
+                }))
+                .child(
+                    div()
+                        .mt(px(8.0))
+                        .pt(px(10.0))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("win-register-btn")
+                                .flex_1()
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .bg(theme.accent)
+                                .text_color(gpui::white())
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.register_windows_menu(cx)
+                                }))
+                                .child(s.register_win_menu),
+                        )
+                        .child(
+                            div()
+                                .id("win-unregister-btn")
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .bg(theme.surface)
+                                .hover(move |st| st.bg(theme.surface_hover))
+                                .text_color(theme.text_muted)
+                                .text_xs()
+                                .text_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.unregister_windows_menu(cx)
+                                }))
+                                .child(s.unregister_win_menu),
+                        ),
+                ),
         )
 }

@@ -1,12 +1,17 @@
+use crate::config::AppConfig;
+use crate::i18n::{Language, Strings, tr};
 use crate::image_loader::{
-    DecodedImage, ImageLruCache, ImageTransform, decode_image_file, decode_thumbnail,
+    CropRect, DecodedImage, ImageLruCache, ImageTransform, decode_image_file, decode_thumbnail,
+    save_rgba_to_path,
 };
 use crate::library::{FileMetadataInfo, ImageLibrary, reveal_in_file_manager};
 use crate::theme::{Theme, ThemeMode};
+use crate::win_ext;
 use gpui::{
     ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent, Size, Task, Window, px,
 };
+use image::RgbaImage;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,12 +19,107 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoomMode {
-    /// Fit image inside available canvas (never upscaling small images unless zoomed manually, or fit cleanly)
     FitToWindow,
-    /// 1:1 original pixel size (100%)
     ActualSize,
-    /// User-defined zoom scale
     Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropAspect {
+    Free,
+    Square1x1,
+    Ratio4x3,
+    Ratio16x9,
+    Ratio3x2,
+}
+
+impl CropAspect {
+    pub fn ratio(self) -> Option<f32> {
+        match self {
+            CropAspect::Free => None,
+            CropAspect::Square1x1 => Some(1.0),
+            CropAspect::Ratio4x3 => Some(4.0 / 3.0),
+            CropAspect::Ratio16x9 => Some(16.0 / 9.0),
+            CropAspect::Ratio3x2 => Some(3.0 / 2.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PickedColor {
+    pub x: u32,
+    pub y: u32,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl PickedColor {
+    pub fn hex(&self) -> String {
+        if self.a < 255 {
+            format!("#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a)
+        } else {
+            format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
+        }
+    }
+
+    pub fn rgb_str(&self) -> String {
+        if self.a < 255 {
+            format!(
+                "rgba({}, {}, {}, {:.2})",
+                self.r,
+                self.g,
+                self.b,
+                self.a as f32 / 255.0
+            )
+        } else {
+            format!("rgb({}, {}, {})", self.r, self.g, self.b)
+        }
+    }
+
+    pub fn hsl_str(&self) -> String {
+        let r = self.r as f32 / 255.0;
+        let g = self.g as f32 / 255.0;
+        let b = self.b as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let l = (max + min) * 0.5;
+        let d = max - min;
+        let (h, s) = if d.abs() < 1e-6 {
+            (0.0, 0.0)
+        } else {
+            let s = d / (1.0 - (2.0 * l - 1.0).abs());
+            let mut h = if (max - r).abs() < 1e-6 {
+                ((g - b) / d) % 6.0
+            } else if (max - g).abs() < 1e-6 {
+                (b - r) / d + 2.0
+            } else {
+                (r - g) / d + 4.0
+            };
+            h *= 60.0;
+            if h < 0.0 {
+                h += 360.0;
+            }
+            (h, s)
+        };
+        format!(
+            "hsl({:.0}, {:.0}%, {:.0}%)",
+            h.round(),
+            (s * 100.0).round(),
+            (l * 100.0).round()
+        )
+    }
+
+    pub fn gpui_color(&self) -> gpui::Hsla {
+        gpui::rgba(
+            ((self.r as u32) << 24)
+                | ((self.g as u32) << 16)
+                | ((self.b as u32) << 8)
+                | (self.a as u32),
+        )
+        .into()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +128,8 @@ pub struct LoadedDisplay {
     pub path: PathBuf,
     pub decoded: DecodedImage,
     pub render_image: Arc<RenderImage>,
+    /// Cached RGBA of the currently displayed (transformed) first frame for fast O(1) color picking.
+    pub display_rgba: Option<Arc<RgbaImage>>,
     pub display_width: u32,
     pub display_height: u32,
     pub file_meta: FileMetadataInfo,
@@ -35,6 +137,7 @@ pub struct LoadedDisplay {
 
 pub struct ImageViewer {
     pub focus_handle: FocusHandle,
+    pub config: AppConfig,
     pub library: ImageLibrary,
     pub cache: ImageLruCache,
     pub thumbnails: HashMap<PathBuf, Arc<RenderImage>>,
@@ -55,8 +158,22 @@ pub struct ImageViewer {
     pub drag_origin: Point<Pixels>,
     pub drag_pan_start: Point<Pixels>,
     pub last_canvas_size: Size<Pixels>,
+    /// Top-left origin of the canvas in window coordinates (for accurate crop & color-picker hit testing).
+    pub last_canvas_origin: Point<Pixels>,
 
-    // UI Chrome State (ImageGlass-style)
+    // Crop mode state
+    pub crop_mode: bool,
+    pub crop_aspect: CropAspect,
+    pub crop_dragging: bool,
+    pub crop_anchor_px: Option<(f32, f32)>,
+    pub crop_selection: Option<CropRect>,
+
+    // Color picker mode state
+    pub color_picker_mode: bool,
+    pub picked_color: Option<PickedColor>,
+
+    // UI Chrome & Window State
+    pub language: Language,
     pub theme_mode: ThemeMode,
     pub show_checkerboard: bool,
     pub show_toolbar: bool,
@@ -64,6 +181,7 @@ pub struct ImageViewer {
     pub show_info: bool,
     pub show_help: bool,
     pub frameless_mode: bool,
+    pub always_on_top: bool,
 
     // Slideshow
     pub slideshow_active: bool,
@@ -74,18 +192,37 @@ pub struct ImageViewer {
     pub toast_message: Option<String>,
     pub toast_generation: u64,
 
-    // Active background load task
+    // Active background tasks
     pub _load_task: Option<Task<()>>,
     pub _prefetch_task: Option<Task<()>>,
 }
 
 impl ImageViewer {
-    pub fn new(initial_path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        initial_path: Option<PathBuf>,
+        config: AppConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
+        if config.always_on_top {
+            win_ext::set_always_on_top(window, true);
+        }
+
         let mut viewer = Self {
             focus_handle,
+            language: config.language,
+            theme_mode: config.theme,
+            show_checkerboard: config.show_checkerboard,
+            show_toolbar: config.show_toolbar,
+            show_gallery: config.show_gallery,
+            show_info: config.show_info,
+            always_on_top: config.always_on_top,
+            zoom_locked: config.zoom_locked,
+            slideshow_interval_secs: config.slideshow_interval_secs.max(1),
+            config,
             library: ImageLibrary::new(),
             cache: ImageLruCache::new(10),
             thumbnails: HashMap::new(),
@@ -97,21 +234,22 @@ impl ImageViewer {
             transform: ImageTransform::default(),
             zoom_mode: ZoomMode::FitToWindow,
             zoom_scale: 1.0,
-            zoom_locked: false,
             pan_offset: Point::default(),
             is_dragging: false,
             drag_origin: Point::default(),
             drag_pan_start: Point::default(),
             last_canvas_size: gpui::size(px(1024.0), px(700.0)),
-            theme_mode: ThemeMode::Dark,
-            show_checkerboard: true,
-            show_toolbar: true,
-            show_gallery: true,
-            show_info: false,
+            last_canvas_origin: Point::default(),
+            crop_mode: false,
+            crop_aspect: CropAspect::Free,
+            crop_dragging: false,
+            crop_anchor_px: None,
+            crop_selection: None,
+            color_picker_mode: false,
+            picked_color: None,
             show_help: false,
             frameless_mode: false,
             slideshow_active: false,
-            slideshow_interval_secs: 3,
             _slideshow_task: None,
             toast_message: None,
             toast_generation: 0,
@@ -126,8 +264,37 @@ impl ImageViewer {
         viewer
     }
 
+    pub fn s(&self) -> Strings {
+        tr(self.language)
+    }
+
     pub fn theme(&self) -> Theme {
         Theme::from_mode(self.theme_mode)
+    }
+
+    pub fn persist_config(&mut self, window: Option<&Window>) {
+        self.config.language = self.language;
+        self.config.theme = self.theme_mode;
+        self.config.show_checkerboard = self.show_checkerboard;
+        self.config.show_toolbar = self.show_toolbar;
+        self.config.show_gallery = self.show_gallery;
+        self.config.show_info = self.show_info;
+        self.config.always_on_top = self.always_on_top;
+        self.config.zoom_locked = self.zoom_locked;
+        self.config.slideshow_interval_secs = self.slideshow_interval_secs;
+        if let Some(dir) = &self.library.current_dir {
+            self.config.last_opened_dir = Some(dir.clone());
+        }
+        if let Some(win) = window {
+            let vp = win.viewport_size();
+            let w = f32::from(vp.width);
+            let h = f32::from(vp.height);
+            if w >= 400.0 && h >= 300.0 {
+                self.config.window_width = w;
+                self.config.window_height = h;
+            }
+        }
+        self.config.save();
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
@@ -138,7 +305,7 @@ impl ImageViewer {
 
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(2200))
+                .timer(Duration::from_millis(2400))
                 .await;
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.toast_generation == toast_gen {
@@ -151,17 +318,23 @@ impl ImageViewer {
     }
 
     pub fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start_dir = self.library.current_dir.clone();
+        let start_dir = self
+            .library
+            .current_dir
+            .clone()
+            .or_else(|| self.config.last_opened_dir.clone());
         cx.spawn_in(window, async move |this, cx| {
             let picked = cx
                 .background_executor()
                 .spawn(async move {
                     let mut dialog = rfd::FileDialog::new().add_filter(
-                        "Images",
+                        "Images (PNG, JPG, WebP, GIF, SVG, RAW, AVIF, HEIC...)",
                         crate::library::SUPPORTED_EXTENSIONS,
                     );
                     if let Some(dir) = start_dir {
-                        dialog = dialog.set_directory(dir);
+                        if dir.exists() {
+                            dialog = dialog.set_directory(dir);
+                        }
                     }
                     dialog.pick_file()
                 })
@@ -177,14 +350,20 @@ impl ImageViewer {
     }
 
     pub fn open_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start_dir = self.library.current_dir.clone();
+        let start_dir = self
+            .library
+            .current_dir
+            .clone()
+            .or_else(|| self.config.last_opened_dir.clone());
         cx.spawn_in(window, async move |this, cx| {
             let picked = cx
                 .background_executor()
                 .spawn(async move {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start_dir {
-                        dialog = dialog.set_directory(dir);
+                        if dir.exists() {
+                            dialog = dialog.set_directory(dir);
+                        }
                     }
                     dialog.pick_folder()
                 })
@@ -193,6 +372,99 @@ impl ImageViewer {
             if let Some(dir) = picked {
                 let _ = this.update_in(cx, |viewer, window, cx| {
                     viewer.open_path(&dir, Some(window), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn save_as_dialog(
+        &mut self,
+        crop_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = &self.current else {
+            return;
+        };
+
+        let rgba_to_save = if crop_only {
+            let Some(rect) = self.crop_selection else {
+                let msg = self.s().toast_crop_empty;
+                self.show_toast(msg, cx);
+                return;
+            };
+            let Some(cropped) = current.decoded.cropped(self.transform, rect) else {
+                return;
+            };
+            let Some((rgba, _)) = cropped.rgba_frames.first() else {
+                return;
+            };
+            rgba.clone()
+        } else {
+            match current.decoded.transformed_first_rgba(self.transform) {
+                Some(rgba) => rgba,
+                None => return,
+            }
+        };
+
+        let default_name = current
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|stem| {
+                if crop_only {
+                    format!("{}_cropped.png", stem)
+                } else {
+                    format!("{}_edited.png", stem)
+                }
+            })
+            .unwrap_or_else(|| "image.png".to_string());
+        let start_dir = self.library.current_dir.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let dest = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_file_name(&default_name)
+                        .add_filter("PNG Image", &["png"])
+                        .add_filter("JPEG Image", &["jpg", "jpeg"])
+                        .add_filter("WebP Image", &["webp"])
+                        .add_filter("BMP Image", &["bmp"])
+                        .add_filter("TIFF Image", &["tiff", "tif"])
+                        .add_filter("ICO Icon", &["ico"])
+                        .add_filter("QOI Image", &["qoi"]);
+                    if let Some(dir) = start_dir {
+                        if dir.exists() {
+                            dialog = dialog.set_directory(dir);
+                        }
+                    }
+                    dialog.save_file()
+                })
+                .await;
+
+            if let Some(dest_path) = dest {
+                let save_path = dest_path.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { save_rgba_to_path(&rgba_to_save, &save_path) })
+                    .await;
+                let _ = this.update(cx, |viewer, cx| match res {
+                    Ok(()) => {
+                        let msg = format!(
+                            "{}: {}",
+                            viewer.s().toast_saved,
+                            dest_path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("")
+                        );
+                        viewer.show_toast(msg, cx);
+                    }
+                    Err(e) => {
+                        viewer.show_toast(format!("Save failed: {}", e), cx);
+                    }
                 });
             }
         })
@@ -211,9 +483,25 @@ impl ImageViewer {
                 self.thumbnails.clear();
                 self.pending_thumbs.clear();
             }
+            self.persist_config(window.as_deref());
             self.load_image(target, window, cx);
         } else {
-            self.show_toast("Unsupported file or empty folder", cx);
+            let msg = self.s().toast_unsupported;
+            self.show_toast(msg, cx);
+        }
+    }
+
+    fn build_loaded_display(&self, path: PathBuf, decoded: DecodedImage, file_meta: FileMetadataInfo) -> LoadedDisplay {
+        let (render_image, w, h) = decoded.with_transform(self.transform);
+        let display_rgba = decoded.transformed_first_rgba(self.transform).map(Arc::new);
+        LoadedDisplay {
+            path,
+            decoded,
+            render_image,
+            display_rgba,
+            display_width: w,
+            display_height: h,
+            file_meta,
         }
     }
 
@@ -228,6 +516,9 @@ impl ImageViewer {
         self.error_message = None;
         self.transform.reset();
         self.pan_offset = Point::default();
+        self.crop_selection = None;
+        self.crop_dragging = false;
+        self.picked_color = None;
         if !self.zoom_locked {
             self.zoom_mode = ZoomMode::FitToWindow;
         }
@@ -243,16 +534,8 @@ impl ImageViewer {
 
         // Fast path: LRU cache hit
         if let Some(decoded) = self.cache.get(&path) {
-            let (render_image, w, h) = decoded.with_transform(self.transform);
             let file_meta = FileMetadataInfo::from_path(&path);
-            self.current = Some(LoadedDisplay {
-                path: path.clone(),
-                decoded,
-                render_image,
-                display_width: w,
-                display_height: h,
-                file_meta,
-            });
+            self.current = Some(self.build_loaded_display(path, decoded, file_meta));
             self.loading_path = None;
             self.recompute_fit_zoom();
             self.schedule_prefetch(cx);
@@ -284,23 +567,19 @@ impl ImageViewer {
                 viewer.loading_path = None;
                 match result {
                     Ok((decoded, file_meta)) => {
-                        let (render_image, w, h) = decoded.with_transform(viewer.transform);
                         viewer.cache.insert(load_path.clone(), decoded.clone());
-                        viewer.current = Some(LoadedDisplay {
-                            path: load_path,
+                        viewer.current = Some(viewer.build_loaded_display(
+                            load_path,
                             decoded,
-                            render_image,
-                            display_width: w,
-                            display_height: h,
                             file_meta,
-                        });
+                        ));
                         viewer.error_message = None;
                         viewer.recompute_fit_zoom();
                         viewer.schedule_prefetch(cx);
                         viewer.schedule_visible_thumbnails(cx);
                     }
                     Err(err) => {
-                        viewer.error_message = Some(format!("Failed to load image: {}", err));
+                        viewer.error_message = Some(format!("{}", err));
                     }
                 }
                 cx.notify();
@@ -416,20 +695,26 @@ impl ImageViewer {
             self.cache.remove(&path);
             self.thumbnails.remove(&path);
             self.load_image(path, Some(window), cx);
-            self.show_toast("Reloaded image", cx);
+            let msg = self.s().toast_reloaded;
+            self.show_toast(msg, cx);
         }
     }
 
-    // --- Transforms ---
+    // --- Transforms & Crop ---
 
     fn apply_current_transform(&mut self, cx: &mut Context<Self>) {
         if let Some(current) = &mut self.current {
             let (render_image, w, h) = current.decoded.with_transform(self.transform);
             current.render_image = render_image;
+            current.display_rgba = current
+                .decoded
+                .transformed_first_rgba(self.transform)
+                .map(Arc::new);
             current.display_width = w;
             current.display_height = h;
         }
         self.pan_offset = Point::default();
+        self.crop_selection = None;
         self.recompute_fit_zoom();
         cx.notify();
     }
@@ -440,7 +725,7 @@ impl ImageViewer {
         }
         self.transform.rotate_right();
         self.apply_current_transform(cx);
-        self.show_toast(format!("Rotated {}°", self.transform.rotation), cx);
+        self.show_toast(format!("{}°", self.transform.rotation), cx);
     }
 
     pub fn rotate_left(&mut self, cx: &mut Context<Self>) {
@@ -449,7 +734,7 @@ impl ImageViewer {
         }
         self.transform.rotate_left();
         self.apply_current_transform(cx);
-        self.show_toast(format!("Rotated {}°", self.transform.rotation), cx);
+        self.show_toast(format!("{}°", self.transform.rotation), cx);
     }
 
     pub fn flip_horizontal(&mut self, cx: &mut Context<Self>) {
@@ -458,7 +743,8 @@ impl ImageViewer {
         }
         self.transform.toggle_flip_h();
         self.apply_current_transform(cx);
-        self.show_toast("Flipped horizontally", cx);
+        let msg = self.s().toast_flip_h;
+        self.show_toast(msg, cx);
     }
 
     pub fn flip_vertical(&mut self, cx: &mut Context<Self>) {
@@ -467,10 +753,134 @@ impl ImageViewer {
         }
         self.transform.toggle_flip_v();
         self.apply_current_transform(cx);
-        self.show_toast("Flipped vertically", cx);
+        let msg = self.s().toast_flip_v;
+        self.show_toast(msg, cx);
     }
 
-    // --- Zoom & Pan ---
+    pub fn toggle_crop_mode(&mut self, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            return;
+        }
+        self.crop_mode = !self.crop_mode;
+        if self.crop_mode {
+            self.color_picker_mode = false;
+            self.crop_selection = None;
+            self.crop_dragging = false;
+        } else {
+            self.crop_selection = None;
+            self.crop_dragging = false;
+        }
+        cx.notify();
+    }
+
+    pub fn set_crop_aspect(&mut self, aspect: CropAspect, cx: &mut Context<Self>) {
+        self.crop_aspect = aspect;
+        cx.notify();
+    }
+
+    pub fn apply_crop(&mut self, cx: &mut Context<Self>) {
+        let Some(rect) = self.crop_selection else {
+            let msg = self.s().toast_crop_empty;
+            self.show_toast(msg, cx);
+            return;
+        };
+        let Some(current) = &self.current else {
+            return;
+        };
+        let Some(new_decoded) = current.decoded.cropped(self.transform, rect) else {
+            return;
+        };
+        let path = current.path.clone();
+        let meta = current.file_meta.clone();
+        self.transform.reset();
+        self.crop_mode = false;
+        self.crop_selection = None;
+        self.crop_dragging = false;
+        self.current = Some(self.build_loaded_display(path, new_decoded, meta));
+        self.pan_offset = Point::default();
+        self.zoom_mode = ZoomMode::FitToWindow;
+        self.recompute_fit_zoom();
+        let msg = self.s().toast_crop_applied;
+        self.show_toast(msg, cx);
+        cx.notify();
+    }
+
+    // --- Color Picker ---
+
+    pub fn toggle_color_picker(&mut self, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            return;
+        }
+        self.color_picker_mode = !self.color_picker_mode;
+        if self.color_picker_mode {
+            self.crop_mode = false;
+            self.crop_selection = None;
+            let msg = self.s().toast_picker_on;
+            self.show_toast(msg, cx);
+        } else {
+            self.picked_color = None;
+            let msg = self.s().toast_picker_off;
+            self.show_toast(msg, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn copy_color_text(&mut self, value: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        let msg = format!("{}: {}", self.s().toast_copied_color, value);
+        self.show_toast(msg, cx);
+    }
+
+    // --- Coordinate Conversion (Window pos -> Image pixel coords) ---
+
+    pub fn image_display_rect(&self, canvas_size: Size<Pixels>) -> Option<(f32, f32, f32, f32)> {
+        let current = self.current.as_ref()?;
+        let zoom = self.effective_zoom(canvas_size);
+        let disp_w = (current.display_width as f32) * zoom;
+        let disp_h = (current.display_height as f32) * zoom;
+        let cw = f32::from(canvas_size.width);
+        let ch = f32::from(canvas_size.height);
+        let left = (cw - disp_w) * 0.5 + f32::from(self.pan_offset.x);
+        let top = (ch - disp_h) * 0.5 + f32::from(self.pan_offset.y);
+        Some((left, top, disp_w, disp_h))
+    }
+
+    fn window_pos_to_image_pixel(&self, pos: Point<Pixels>, clamp: bool) -> Option<(f32, f32)> {
+        let current = self.current.as_ref()?;
+        let (left, top, disp_w, disp_h) = self.image_display_rect(self.last_canvas_size)?;
+        if disp_w <= 0.0 || disp_h <= 0.0 {
+            return None;
+        }
+        let cx_pos = f32::from(pos.x) - f32::from(self.last_canvas_origin.x);
+        let cy_pos = f32::from(pos.y) - f32::from(self.last_canvas_origin.y);
+        let rel_x = (cx_pos - left) / disp_w;
+        let rel_y = (cy_pos - top) / disp_h;
+        if !clamp && (rel_x < 0.0 || rel_x >= 1.0 || rel_y < 0.0 || rel_y >= 1.0) {
+            return None;
+        }
+        let img_x = (rel_x.clamp(0.0, 1.0)) * (current.display_width as f32);
+        let img_y = (rel_y.clamp(0.0, 1.0)) * (current.display_height as f32);
+        Some((img_x, img_y))
+    }
+
+    fn sample_color_at_window_pos(&self, pos: Point<Pixels>) -> Option<PickedColor> {
+        let (ix, iy) = self.window_pos_to_image_pixel(pos, false)?;
+        let current = self.current.as_ref()?;
+        let rgba = current.display_rgba.as_ref()?;
+        let x = (ix.floor() as u32).min(rgba.width().saturating_sub(1));
+        let y = (iy.floor() as u32).min(rgba.height().saturating_sub(1));
+        let p = rgba.get_pixel(x, y).0;
+        Some(PickedColor {
+            x,
+            y,
+            r: p[0],
+            g: p[1],
+            b: p[2],
+            a: p[3],
+        })
+    }
+
+    // --- Zoom, Pan & Window Fit (F9) ---
 
     pub fn compute_fit_scale(&self, canvas_size: Size<Pixels>) -> f32 {
         let Some(current) = &self.current else {
@@ -478,11 +888,10 @@ impl ImageViewer {
         };
         let img_w = current.display_width.max(1) as f32;
         let img_h = current.display_height.max(1) as f32;
-        let pad = 28.0;
+        let pad = if self.frameless_mode { 0.0 } else { 28.0 };
         let avail_w = (f32::from(canvas_size.width) - pad).max(64.0);
         let avail_h = (f32::from(canvas_size.height) - pad).max(64.0);
         let scale = (avail_w / img_w).min(avail_h / img_h);
-        // Fit down large images, keep small images at 100% by default (classic ImageGlass Auto Zoom)
         scale.min(1.0).max(0.02)
     }
 
@@ -537,16 +946,82 @@ impl ImageViewer {
             self.zoom_scale = self.effective_zoom(self.last_canvas_size);
             self.zoom_mode = ZoomMode::Custom;
             self.show_toast(
-                format!("Zoom locked at {:.0}%", self.zoom_scale * 100.0),
+                format!("{} {:.0}%", self.s().badge_locked, self.zoom_scale * 100.0),
                 cx,
             );
         } else {
-            self.show_toast("Zoom unlocked", cx);
+            let msg = self.s().toast_zoom_unlocked;
+            self.show_toast(msg, cx);
         }
+        self.persist_config(None);
         cx.notify();
     }
 
-    // --- File Actions ---
+    /// F9: Fit window dimensions tightly to match the current image's displayed size.
+    pub fn fit_window_to_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        let zoom = self.effective_zoom(self.last_canvas_size);
+        let img_w = (current.display_width as f32) * zoom;
+        let img_h = (current.display_height as f32) * zoom;
+
+        let toolbar_h = if self.show_toolbar && !self.frameless_mode {
+            44.0
+        } else {
+            0.0
+        };
+        let gallery_h = if self.show_gallery && !self.frameless_mode && !self.library.is_empty() {
+            96.0
+        } else {
+            0.0
+        };
+        let status_h = if !self.frameless_mode { 28.0 } else { 0.0 };
+        let info_w = if self.show_info && !self.frameless_mode {
+            280.0
+        } else {
+            0.0
+        };
+        let pad = if self.frameless_mode { 0.0 } else { 28.0 };
+
+        let target_w = img_w + info_w + pad;
+        let target_h = img_h + toolbar_h + gallery_h + status_h + pad;
+
+        self.pan_offset = Point::default();
+        win_ext::fit_window_to_client_size(window, target_w, target_h);
+        let msg = self.s().toast_window_fit;
+        self.show_toast(msg, cx);
+        cx.notify();
+    }
+
+    // --- Window Mode: Frameless (F11), Fullscreen (Alt+Enter), Always-on-Top ---
+
+    pub fn toggle_frameless(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.frameless_mode = !self.frameless_mode;
+        win_ext::set_frameless_mode(window, self.frameless_mode);
+        let msg = if self.frameless_mode {
+            self.s().toast_frameless_on
+        } else {
+            self.s().toast_frameless_off
+        };
+        self.show_toast(msg, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_always_on_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.always_on_top = !self.always_on_top;
+        win_ext::set_always_on_top(window, self.always_on_top);
+        self.persist_config(Some(window));
+        let msg = if self.always_on_top {
+            self.s().toast_pinned_on
+        } else {
+            self.s().toast_pinned_off
+        };
+        self.show_toast(msg, cx);
+        cx.notify();
+    }
+
+    // --- File & System Integration Actions ---
 
     pub fn trash_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old_path) = self.library.current_path().cloned() else {
@@ -562,7 +1037,8 @@ impl ImageViewer {
                     self.current = None;
                     window.set_window_title("Simage");
                 }
-                self.show_toast("Moved to Recycle Bin", cx);
+                let msg = self.s().toast_trashed;
+                self.show_toast(msg, cx);
                 cx.notify();
             }
             Err(err) => {
@@ -584,7 +1060,28 @@ impl ImageViewer {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 path.to_string_lossy().to_string(),
             ));
-            self.show_toast("Copied file path to clipboard", cx);
+            let msg = self.s().toast_copied_path;
+            self.show_toast(msg, cx);
+        }
+    }
+
+    pub fn register_windows_menu(&mut self, cx: &mut Context<Self>) {
+        match win_ext::register_windows_integration() {
+            Ok(()) => {
+                let msg = self.s().toast_win_menu_ok;
+                self.show_toast(msg, cx);
+            }
+            Err(e) => self.show_toast(format!("Error: {}", e), cx),
+        }
+    }
+
+    pub fn unregister_windows_menu(&mut self, cx: &mut Context<Self>) {
+        match win_ext::unregister_windows_integration() {
+            Ok(()) => {
+                let msg = self.s().toast_win_menu_removed;
+                self.show_toast(msg, cx);
+            }
+            Err(e) => self.show_toast(format!("Error: {}", e), cx),
         }
     }
 
@@ -592,13 +1089,14 @@ impl ImageViewer {
 
     pub fn toggle_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.len() <= 1 {
-            self.show_toast("Need at least 2 images for slideshow", cx);
+            let msg = self.s().toast_need_two_images;
+            self.show_toast(msg, cx);
             return;
         }
         self.slideshow_active = !self.slideshow_active;
         if self.slideshow_active {
             let interval = self.slideshow_interval_secs;
-            self.show_toast(format!("Slideshow started ({}s)", interval), cx);
+            self.show_toast(format!("{} ({}s)", self.s().slideshow, interval), cx);
             self._slideshow_task = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor()
@@ -620,7 +1118,8 @@ impl ImageViewer {
             }));
         } else {
             self._slideshow_task = None;
-            self.show_toast("Slideshow stopped", cx);
+            let msg = self.s().toast_slideshow_stopped;
+            self.show_toast(msg, cx);
         }
         cx.notify();
     }
@@ -629,6 +1128,7 @@ impl ImageViewer {
 
     pub fn toggle_checkerboard(&mut self, cx: &mut Context<Self>) {
         self.show_checkerboard = !self.show_checkerboard;
+        self.persist_config(None);
         cx.notify();
     }
 
@@ -637,27 +1137,32 @@ impl ImageViewer {
         if self.show_gallery {
             self.schedule_visible_thumbnails(cx);
         }
+        self.persist_config(None);
         cx.notify();
     }
 
     pub fn toggle_info(&mut self, cx: &mut Context<Self>) {
         self.show_info = !self.show_info;
+        self.persist_config(None);
         cx.notify();
     }
 
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.theme_mode = self.theme_mode.toggle();
+        self.persist_config(None);
         let label = match self.theme_mode {
-            ThemeMode::Dark => "Dark theme",
-            ThemeMode::Light => "Light theme",
+            ThemeMode::Dark => self.s().theme_dark,
+            ThemeMode::Light => self.s().theme_light,
         };
         self.show_toast(label, cx);
         cx.notify();
     }
 
-    pub fn toggle_frameless(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.frameless_mode = !self.frameless_mode;
-        window.toggle_fullscreen();
+    pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
+        self.language = self.language.toggle();
+        self.persist_config(None);
+        let msg = self.s().toast_lang_switched;
+        self.show_toast(msg, cx);
         cx.notify();
     }
 
@@ -677,51 +1182,75 @@ impl ImageViewer {
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         let shift = event.keystroke.modifiers.shift;
+        let alt = event.keystroke.modifiers.alt;
 
-        match (ctrl, shift, key) {
-            (true, false, "o") => self.open_file_dialog(window, cx),
-            (true, true, "o") => self.open_folder_dialog(window, cx),
-            (true, false, "r") => self.rotate_right(cx),
-            (true, false, "l") => self.rotate_left(cx),
-            (true, false, "e") => self.reveal_current(cx),
-            (true, true, "c") => self.copy_current_path(cx),
-            (false, _, "right") | (false, _, "space") | (false, _, "pagedown") => {
-                self.next_image(window, cx);
+        match (ctrl, shift, alt, key) {
+            (true, false, false, "o") => self.open_file_dialog(window, cx),
+            (true, true, false, "o") => self.open_folder_dialog(window, cx),
+            (true, false, false, "s") => self.save_as_dialog(false, window, cx),
+            (true, true, false, "s") => self.save_as_dialog(self.crop_mode, window, cx),
+            (true, true, false, "t") => self.toggle_always_on_top(window, cx),
+            (true, false, false, "r") => self.rotate_right(cx),
+            (true, false, false, "l") => self.rotate_left(cx),
+            (true, false, false, "e") => self.reveal_current(cx),
+            (true, true, false, "c") => self.copy_current_path(cx),
+            (false, false, true, "enter") => window.toggle_fullscreen(),
+            (false, _, false, "right") | (false, _, false, "space") | (false, _, false, "pagedown") => {
+                if !self.crop_mode {
+                    self.next_image(window, cx);
+                }
             }
-            (false, _, "left") | (false, _, "backspace") | (false, _, "pageup") => {
-                self.prev_image(window, cx);
+            (false, _, false, "left") | (false, _, false, "backspace") | (false, _, false, "pageup") => {
+                if !self.crop_mode {
+                    self.prev_image(window, cx);
+                }
             }
-            (false, _, "home") => self.first_image(window, cx),
-            (false, _, "end") => self.last_image(window, cx),
-            (false, _, "+") | (false, _, "=") | (true, _, "+") | (true, _, "=") => {
+            (false, _, false, "home") => self.first_image(window, cx),
+            (false, _, false, "end") => self.last_image(window, cx),
+            (false, _, false, "+")
+            | (false, _, false, "=")
+            | (true, _, false, "+")
+            | (true, _, false, "=") => {
                 self.zoom_by(1.25, cx);
             }
-            (false, _, "-") | (true, _, "-") => {
+            (false, _, false, "-") | (true, _, false, "-") => {
                 self.zoom_by(0.8, cx);
             }
-            (false, _, "0") | (false, _, "f") | (true, _, "0") => {
+            (false, _, false, "0") | (false, _, false, "f") | (true, _, false, "0") => {
                 self.set_fit_to_window(cx);
             }
-            (false, _, "1") | (true, _, "1") => {
+            (false, _, false, "1") | (true, _, false, "1") => {
                 self.set_actual_size(cx);
             }
-            (false, _, "l") => self.toggle_zoom_lock(cx),
-            (false, _, ".") | (false, _, "r") => self.rotate_right(cx),
-            (false, _, ",") => self.rotate_left(cx),
-            (false, _, "h") => self.flip_horizontal(cx),
-            (false, _, "v") => self.flip_vertical(cx),
-            (false, _, "b") => self.toggle_checkerboard(cx),
-            (false, _, "g") => self.toggle_gallery(cx),
-            (false, _, "i") => self.toggle_info(cx),
-            (false, _, "t") => self.toggle_theme(cx),
-            (false, _, "s") | (false, _, "f12") => self.toggle_slideshow(window, cx),
-            (false, _, "f5") => self.reload_current(window, cx),
-            (false, _, "f11") => self.toggle_frameless(window, cx),
-            (false, _, "delete") => self.trash_current(window, cx),
-            (false, _, "f1") | (false, _, "?") => self.toggle_help(cx),
-            (false, _, "escape") => {
+            (false, _, false, "l") => self.toggle_zoom_lock(cx),
+            (false, _, false, ".") | (false, _, false, "r") => self.rotate_right(cx),
+            (false, _, false, ",") => self.rotate_left(cx),
+            (false, _, false, "h") => self.flip_horizontal(cx),
+            (false, _, false, "v") => self.flip_vertical(cx),
+            (false, _, false, "c") => self.toggle_crop_mode(cx),
+            (false, _, false, "k") => self.toggle_color_picker(cx),
+            (false, _, false, "b") => self.toggle_checkerboard(cx),
+            (false, _, false, "g") => self.toggle_gallery(cx),
+            (false, _, false, "i") => self.toggle_info(cx),
+            (false, _, false, "t") => self.toggle_theme(cx),
+            (false, _, false, "s") | (false, _, false, "f12") => self.toggle_slideshow(window, cx),
+            (false, _, false, "f5") => self.reload_current(window, cx),
+            (false, _, false, "f9") => self.fit_window_to_image(window, cx),
+            (false, _, false, "f11") => self.toggle_frameless(window, cx),
+            (false, _, false, "delete") => self.trash_current(window, cx),
+            (false, _, false, "f1") | (false, _, false, "?") => self.toggle_help(cx),
+            (false, _, false, "escape") => {
                 if self.show_help {
                     self.show_help = false;
+                    cx.notify();
+                } else if self.crop_mode {
+                    self.crop_mode = false;
+                    self.crop_selection = None;
+                    self.crop_dragging = false;
+                    cx.notify();
+                } else if self.color_picker_mode {
+                    self.color_picker_mode = false;
+                    self.picked_color = None;
                     cx.notify();
                 } else if self.slideshow_active {
                     self.toggle_slideshow(window, cx);
@@ -760,14 +1289,35 @@ impl ImageViewer {
         if event.button != MouseButton::Left || self.current.is_none() {
             return;
         }
+
+        // Color picker mode: click copies HEX to clipboard
+        if self.color_picker_mode {
+            if let Some(picked) = self.sample_color_at_window_pos(event.position) {
+                self.picked_color = Some(picked);
+                self.copy_color_text(picked.hex(), cx);
+            }
+            return;
+        }
+
+        // Crop mode: start dragging selection rectangle in image pixel coords
+        if self.crop_mode {
+            if let Some((ix, iy)) = self.window_pos_to_image_pixel(event.position, true) {
+                self.crop_dragging = true;
+                self.crop_anchor_px = Some((ix, iy));
+                self.crop_selection = None;
+                cx.notify();
+            }
+            return;
+        }
+
         if event.click_count >= 2 {
-            // Double-click toggles Fit <-> 100% (ImageGlass convention)
             match self.zoom_mode {
                 ZoomMode::FitToWindow => self.set_actual_size(cx),
                 _ => self.set_fit_to_window(cx),
             }
             return;
         }
+
         self.is_dragging = true;
         self.drag_origin = event.position;
         self.drag_pan_start = self.pan_offset;
@@ -780,6 +1330,49 @@ impl ImageViewer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.color_picker_mode {
+            let new_color = self.sample_color_at_window_pos(event.position);
+            self.picked_color = new_color;
+            cx.notify();
+            return;
+        }
+
+        if self.crop_mode && self.crop_dragging {
+            if let (Some((ax, ay)), Some((bx, by)), Some(current)) = (
+                self.crop_anchor_px,
+                self.window_pos_to_image_pixel(event.position, true),
+                self.current.as_ref(),
+            ) {
+                let mut dx = bx - ax;
+                let mut dy = by - ay;
+                if let Some(aspect) = self.crop_aspect.ratio() {
+                    let abs_w = dx.abs();
+                    let abs_h = dy.abs();
+                    if abs_w / aspect > abs_h {
+                        dy = (abs_w / aspect).copysign(if dy == 0.0 { 1.0 } else { dy });
+                    } else {
+                        dx = (abs_h * aspect).copysign(if dx == 0.0 { 1.0 } else { dx });
+                    }
+                }
+                let x0 = ax.min(ax + dx).clamp(0.0, current.display_width as f32);
+                let y0 = ay.min(ay + dy).clamp(0.0, current.display_height as f32);
+                let x1 = ax.max(ax + dx).clamp(0.0, current.display_width as f32);
+                let y1 = ay.max(ay + dy).clamp(0.0, current.display_height as f32);
+                let w = (x1 - x0).round() as u32;
+                let h = (y1 - y0).round() as u32;
+                if w >= 2 && h >= 2 {
+                    self.crop_selection = Some(CropRect {
+                        x: x0.round() as u32,
+                        y: y0.round() as u32,
+                        width: w,
+                        height: h,
+                    });
+                }
+                cx.notify();
+            }
+            return;
+        }
+
         if !self.is_dragging {
             return;
         }
@@ -795,6 +1388,10 @@ impl ImageViewer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.crop_dragging {
+            self.crop_dragging = false;
+            cx.notify();
+        }
         if self.is_dragging {
             self.is_dragging = false;
             cx.notify();

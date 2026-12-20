@@ -5,8 +5,16 @@ use std::path::{Path, PathBuf};
 
 /// Supported image file extensions (lowercase).
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
+    // Standard & modern raster
     "png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "dib", "ico", "tif", "tiff",
     "tga", "qoi", "pbm", "pgm", "ppm", "pam", "pnm", "hdr", "exr", "ff",
+    // Vector
+    "svg", "svgz",
+    // Next-gen compressed (WIC / CLI fallback)
+    "avif", "heic", "heif", "hif", "jxr",
+    // Camera RAW (rawloader + WIC fallback)
+    "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "pef", "raf", "srw",
+    "3fr", "rwl", "mrw", "erf", "kdc", "dcr", "iiq", "mos", "mef", "x3f",
 ];
 
 pub fn is_supported_image(path: &Path) -> bool {
