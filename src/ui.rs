@@ -116,9 +116,31 @@ pub fn render_viewer(
         })
 }
 
+struct ToolbarTooltip {
+    text: SharedString,
+    theme: Theme,
+}
+
+impl gpui::Render for ToolbarTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(9.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(self.theme.panel_bg)
+            .border_1()
+            .border_color(self.theme.border)
+            .shadow_md()
+            .text_xs()
+            .text_color(self.theme.text)
+            .child(self.text.clone())
+    }
+}
+
 fn icon_btn(
     id: &'static str,
     icon_path: &'static str,
+    tip: &'static str,
     active: bool,
     danger: bool,
     theme: Theme,
@@ -152,12 +174,20 @@ fn icon_btn(
         .bg(bg)
         .cursor(CursorStyle::PointingHand)
         .hover(move |st| st.bg(hover_bg))
+        .tooltip(move |_window, cx| {
+            cx.new(|_| ToolbarTooltip {
+                text: SharedString::from(tip),
+                theme,
+            })
+            .into()
+        })
         .child(svg().path(icon_path).size(px(15.0)).text_color(fg))
 }
 
 fn text_btn(
     id: &'static str,
     label: impl Into<SharedString>,
+    tip: &'static str,
     active: bool,
     theme: Theme,
 ) -> gpui::Stateful<gpui::Div> {
@@ -187,6 +217,13 @@ fn text_btn(
         .font_weight(gpui::FontWeight::MEDIUM)
         .cursor(CursorStyle::PointingHand)
         .hover(move |st| st.bg(hover_bg))
+        .tooltip(move |_window, cx| {
+            cx.new(|_| ToolbarTooltip {
+                text: SharedString::from(tip),
+                theme,
+            })
+            .into()
+        })
         .child(label.into())
 }
 
@@ -223,44 +260,69 @@ fn render_toolbar(
                 .items_center()
                 .gap(px(2.0))
                 .child(
-                    icon_btn("btn-open", "icons/open.svg", false, false, theme).on_click(
-                        cx.listener(|this, _, window, cx| this.open_file_dialog(window, cx)),
-                    ),
+                    icon_btn("btn-open", "icons/open.svg", s.open_image, false, false, theme)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_file_dialog(window, cx)),
+                        ),
                 )
                 .child(
-                    icon_btn("btn-folder", "icons/folder.svg", false, false, theme).on_click(
+                    icon_btn(
+                        "btn-folder",
+                        "icons/folder.svg",
+                        s.open_folder,
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(
                         cx.listener(|this, _, window, cx| this.open_folder_dialog(window, cx)),
                     ),
                 )
                 .child(
-                    icon_btn("btn-save", "icons/save.svg", false, false, theme).on_click(
-                        cx.listener(|this, _, window, cx| this.save_as_dialog(false, window, cx)),
-                    ),
+                    icon_btn("btn-save", "icons/save.svg", s.save_as, false, false, theme)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_as_dialog(false, window, cx)
+                        })),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    icon_btn("btn-prev", "icons/prev.svg", false, false, theme).on_click(
+                    icon_btn("btn-prev", "icons/prev.svg", s.prev, false, false, theme).on_click(
                         cx.listener(|this, _, window, cx| this.prev_image(window, cx)),
                     ),
                 )
                 .child(
-                    icon_btn("btn-next", "icons/next.svg", false, false, theme).on_click(
+                    icon_btn("btn-next", "icons/next.svg", s.next, false, false, theme).on_click(
                         cx.listener(|this, _, window, cx| this.next_image(window, cx)),
                     ),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    icon_btn("btn-rot-l", "icons/rotate_left.svg", false, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.rotate_left(cx))),
+                    icon_btn(
+                        "btn-rot-l",
+                        "icons/rotate_left.svg",
+                        s.rotate_left,
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.rotate_left(cx))),
                 )
                 .child(
-                    icon_btn("btn-rot-r", "icons/rotate_right.svg", false, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.rotate_right(cx))),
+                    icon_btn(
+                        "btn-rot-r",
+                        "icons/rotate_right.svg",
+                        s.rotate_right,
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.rotate_right(cx))),
                 )
                 .child(
                     icon_btn(
                         "btn-flip-h",
                         "icons/flip_h.svg",
+                        s.flip_h,
                         viewer.transform.flip_h,
                         false,
                         theme,
@@ -271,6 +333,7 @@ fn render_toolbar(
                     icon_btn(
                         "btn-flip-v",
                         "icons/flip_v.svg",
+                        s.flip_v,
                         viewer.transform.flip_v,
                         false,
                         theme,
@@ -279,26 +342,42 @@ fn render_toolbar(
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    icon_btn("btn-zoom-out", "icons/zoom_out.svg", false, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.8, cx))),
+                    icon_btn(
+                        "btn-zoom-out",
+                        "icons/zoom_out.svg",
+                        s.zoom_out,
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.8, cx))),
                 )
                 .child(
                     text_btn(
                         "btn-zoom-pct",
                         zoom_pct,
+                        s.actual_size,
                         viewer.zoom_mode == ZoomMode::ActualSize,
                         theme,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.set_actual_size(cx))),
                 )
                 .child(
-                    icon_btn("btn-zoom-in", "icons/zoom_in.svg", false, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.25, cx))),
+                    icon_btn(
+                        "btn-zoom-in",
+                        "icons/zoom_in.svg",
+                        s.zoom_in,
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.25, cx))),
                 )
                 .child(
                     icon_btn(
                         "btn-fit",
                         "icons/fit.svg",
+                        s.fit,
                         viewer.zoom_mode == ZoomMode::FitToWindow,
                         false,
                         theme,
@@ -309,6 +388,7 @@ fn render_toolbar(
                     icon_btn(
                         "btn-winfit",
                         "icons/window_fit.svg",
+                        s.window_fit,
                         viewer.window_fit_mode,
                         false,
                         theme,
@@ -318,18 +398,33 @@ fn render_toolbar(
                     ),
                 )
                 .child(
-                    icon_btn("btn-lock", "icons/lock.svg", viewer.zoom_locked, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_zoom_lock(cx))),
+                    icon_btn(
+                        "btn-lock",
+                        "icons/lock.svg",
+                        s.lock_zoom,
+                        viewer.zoom_locked,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_zoom_lock(cx))),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    icon_btn("btn-crop", "icons/crop.svg", viewer.crop_mode, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_crop_mode(cx))),
+                    icon_btn(
+                        "btn-crop",
+                        "icons/crop.svg",
+                        s.crop,
+                        viewer.crop_mode,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_crop_mode(cx))),
                 )
                 .child(
                     icon_btn(
                         "btn-picker",
                         "icons/pipette.svg",
+                        s.color_picker,
                         viewer.color_picker_mode,
                         false,
                         theme,
@@ -340,6 +435,7 @@ fn render_toolbar(
                     icon_btn(
                         "btn-checker",
                         "icons/grid.svg",
+                        s.checkerboard,
                         viewer.show_checkerboard,
                         false,
                         theme,
@@ -350,6 +446,11 @@ fn render_toolbar(
                     icon_btn(
                         "btn-slideshow",
                         "icons/play.svg",
+                        if viewer.slideshow_active {
+                            s.stop_slideshow
+                        } else {
+                            s.slideshow
+                        },
                         viewer.slideshow_active,
                         false,
                         theme,
@@ -368,6 +469,7 @@ fn render_toolbar(
                     icon_btn(
                         "btn-pin",
                         "icons/pin.svg",
+                        s.pin_top,
                         viewer.always_on_top,
                         false,
                         theme,
@@ -380,6 +482,7 @@ fn render_toolbar(
                     icon_btn(
                         "btn-frameless",
                         "icons/frameless.svg",
+                        s.frameless,
                         viewer.frameless_mode,
                         false,
                         theme,
@@ -390,6 +493,7 @@ fn render_toolbar(
                     icon_btn(
                         "btn-gallery",
                         "icons/gallery.svg",
+                        s.gallery,
                         viewer.show_gallery,
                         false,
                         theme,
@@ -397,30 +501,64 @@ fn render_toolbar(
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_gallery(cx))),
                 )
                 .child(
-                    icon_btn("btn-info", "icons/info.svg", viewer.show_info, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_info(cx))),
+                    icon_btn(
+                        "btn-info",
+                        "icons/info.svg",
+                        s.info,
+                        viewer.show_info,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_info(cx))),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    icon_btn("btn-reveal", "icons/explorer.svg", false, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.reveal_current(cx))),
+                    icon_btn(
+                        "btn-reveal",
+                        "icons/explorer.svg",
+                        s.reveal,
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.reveal_current(cx))),
                 )
                 .child(
-                    icon_btn("btn-trash", "icons/trash.svg", false, true, theme)
+                    icon_btn("btn-trash", "icons/trash.svg", s.delete, false, true, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.request_trash_current(cx))),
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    text_btn("btn-lang", viewer.language.short_label(), false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
+                    text_btn(
+                        "btn-lang",
+                        viewer.language.short_label(),
+                        s.switch_lang,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
                 )
                 .child(
-                    icon_btn("btn-theme", "icons/sun_moon.svg", false, false, theme)
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
+                    icon_btn(
+                        "btn-theme",
+                        "icons/sun_moon.svg",
+                        s.switch_theme,
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
                 )
                 .child(
-                    icon_btn("btn-help", "icons/help.svg", viewer.show_help, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_help(cx))),
+                    icon_btn(
+                        "btn-help",
+                        "icons/help.svg",
+                        s.help,
+                        viewer.show_help,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_help(cx))),
                 )
                 .child(
                     // Subtle mode label hint when Crop or Color Picker is active
