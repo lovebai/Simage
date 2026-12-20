@@ -1,8 +1,8 @@
 use crate::config::AppConfig;
 use crate::i18n::{Language, Strings, tr};
 use crate::image_loader::{
-    CropRect, DecodedImage, ImageLruCache, ImageTransform, decode_image_file, decode_thumbnail,
-    save_rgba_to_path,
+    CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache, decode_image_file,
+    decode_thumbnail, sample_bgra_pixel, save_rgba_to_path,
 };
 use crate::library::{FileMetadataInfo, ImageLibrary, reveal_in_file_manager};
 use crate::theme::{Theme, ThemeMode};
@@ -11,8 +11,7 @@ use gpui::{
     ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent, Size, Task, Window, px,
 };
-use image::RgbaImage;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -128,8 +127,6 @@ pub struct LoadedDisplay {
     pub path: PathBuf,
     pub decoded: DecodedImage,
     pub render_image: Arc<RenderImage>,
-    /// Cached RGBA of the currently displayed (transformed) first frame for fast O(1) color picking.
-    pub display_rgba: Option<Arc<RgbaImage>>,
     pub display_width: u32,
     pub display_height: u32,
     pub file_meta: FileMetadataInfo,
@@ -140,7 +137,7 @@ pub struct ImageViewer {
     pub config: AppConfig,
     pub library: ImageLibrary,
     pub cache: ImageLruCache,
-    pub thumbnails: HashMap<PathBuf, Arc<RenderImage>>,
+    pub thumbnails: ThumbnailLruCache,
     pub pending_thumbs: HashSet<PathBuf>,
 
     pub current: Option<LoadedDisplay>,
@@ -210,6 +207,7 @@ impl ImageViewer {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
+        win_ext::set_window_icon(window);
         win_ext::set_window_dark_mode(window, config.theme == ThemeMode::Dark);
         if config.always_on_top {
             win_ext::set_always_on_top(window, true);
@@ -228,8 +226,8 @@ impl ImageViewer {
             slideshow_interval_secs: config.slideshow_interval_secs.max(1),
             config,
             library: ImageLibrary::new(),
-            cache: ImageLruCache::new(10),
-            thumbnails: HashMap::new(),
+            cache: ImageLruCache::new(3),
+            thumbnails: ThumbnailLruCache::new(48),
             pending_thumbs: HashSet::new(),
             current: None,
             loading_path: None,
@@ -404,10 +402,10 @@ impl ImageViewer {
             let Some(cropped) = current.decoded.cropped(self.transform, rect) else {
                 return;
             };
-            let Some((rgba, _)) = cropped.rgba_frames.first() else {
+            let Some(rgba) = cropped.transformed_first_rgba(ImageTransform::default()) else {
                 return;
             };
-            rgba.clone()
+            rgba
         } else {
             match current.decoded.transformed_first_rgba(self.transform) {
                 Some(rgba) => rgba,
@@ -487,7 +485,9 @@ impl ImageViewer {
         let prev_dir = self.library.current_dir.clone();
         if let Some(target) = self.library.open_path(path) {
             if prev_dir != self.library.current_dir {
-                self.thumbnails.clear();
+                for old_thumb in self.thumbnails.drain_all() {
+                    cx.drop_image(old_thumb, None);
+                }
                 self.pending_thumbs.clear();
             }
             self.persist_config(window.as_deref());
@@ -500,12 +500,10 @@ impl ImageViewer {
 
     fn build_loaded_display(&self, path: PathBuf, decoded: DecodedImage, file_meta: FileMetadataInfo) -> LoadedDisplay {
         let (render_image, w, h) = decoded.with_transform(self.transform);
-        let display_rgba = decoded.transformed_first_rgba(self.transform).map(Arc::new);
         LoadedDisplay {
             path,
             decoded,
             render_image,
-            display_rgba,
             display_width: w,
             display_height: h,
             file_meta,
@@ -577,7 +575,14 @@ impl ImageViewer {
                 viewer.loading_path = None;
                 match result {
                     Ok((decoded, file_meta)) => {
-                        viewer.cache.insert(load_path.clone(), decoded.clone());
+                        if let Some(evicted) = viewer.cache.insert(load_path.clone(), decoded.clone()) {
+                            cx.drop_image(evicted.render_image, None);
+                        }
+                        if let Some(prev) = viewer.current.take() {
+                            if prev.render_image.id != prev.decoded.render_image.id {
+                                cx.drop_image(prev.render_image, None);
+                            }
+                        }
                         viewer.current = Some(viewer.build_loaded_display(
                             load_path,
                             decoded,
@@ -620,8 +625,10 @@ impl ImageViewer {
                     .spawn(async move { decode_image_file(&p_clone).ok() })
                     .await;
                 if let Some(decoded) = decoded {
-                    let _ = this.update(cx, |viewer, _| {
-                        viewer.cache.insert(path, decoded);
+                    let _ = this.update(cx, |viewer, cx| {
+                        if let Some(evicted) = viewer.cache.insert(path, decoded) {
+                            cx.drop_image(evicted.render_image, None);
+                        }
                     });
                 }
             }
@@ -656,13 +663,15 @@ impl ImageViewer {
                 let p_clone = path.clone();
                 let thumb = cx
                     .background_executor()
-                    .spawn(async move { decode_thumbnail(&p_clone, 144, 96).ok() })
+                    .spawn(async move { decode_thumbnail(&p_clone, 96, 96).ok() })
                     .await;
 
                 let _ = this.update(cx, |viewer, cx| {
                     viewer.pending_thumbs.remove(&path);
                     if let Some(img) = thumb {
-                        viewer.thumbnails.insert(path, img);
+                        if let Some(evicted) = viewer.thumbnails.insert(path, img) {
+                            cx.drop_image(evicted, None);
+                        }
                         cx.notify();
                     }
                 });
@@ -705,8 +714,12 @@ impl ImageViewer {
 
     pub fn reload_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.library.current_path().cloned() {
-            self.cache.remove(&path);
-            self.thumbnails.remove(&path);
+            if let Some(old) = self.cache.remove(&path) {
+                cx.drop_image(old.render_image, Some(window));
+            }
+            if let Some(old_thumb) = self.thumbnails.remove(&path) {
+                cx.drop_image(old_thumb, Some(window));
+            }
             self.load_image(path, Some(window), cx);
             let msg = self.s().toast_reloaded;
             self.show_toast(msg, cx);
@@ -717,14 +730,15 @@ impl ImageViewer {
 
     fn apply_current_transform(&mut self, cx: &mut Context<Self>) {
         if let Some(current) = &mut self.current {
+            let old_img = current.render_image.clone();
+            let base_id = current.decoded.render_image.id;
             let (render_image, w, h) = current.decoded.with_transform(self.transform);
             current.render_image = render_image;
-            current.display_rgba = current
-                .decoded
-                .transformed_first_rgba(self.transform)
-                .map(Arc::new);
             current.display_width = w;
             current.display_height = h;
+            if old_img.id != base_id {
+                cx.drop_image(old_img, None);
+            }
         }
         self.pan_offset = Point::default();
         self.crop_selection = None;
@@ -879,10 +893,9 @@ impl ImageViewer {
     fn sample_color_at_window_pos(&self, pos: Point<Pixels>) -> Option<PickedColor> {
         let (ix, iy) = self.window_pos_to_image_pixel(pos, false)?;
         let current = self.current.as_ref()?;
-        let rgba = current.display_rgba.as_ref()?;
-        let x = (ix.floor() as u32).min(rgba.width().saturating_sub(1));
-        let y = (iy.floor() as u32).min(rgba.height().saturating_sub(1));
-        let p = rgba.get_pixel(x, y).0;
+        let x = (ix.floor() as u32).min(current.display_width.saturating_sub(1));
+        let y = (iy.floor() as u32).min(current.display_height.saturating_sub(1));
+        let p = sample_bgra_pixel(&current.render_image, x, y)?;
         Some(PickedColor {
             x,
             y,
@@ -1100,8 +1113,12 @@ impl ImageViewer {
         };
         match self.library.trash_current() {
             Ok(next_opt) => {
-                self.cache.remove(&old_path);
-                self.thumbnails.remove(&old_path);
+                if let Some(old) = self.cache.remove(&old_path) {
+                    cx.drop_image(old.render_image, Some(window));
+                }
+                if let Some(old_thumb) = self.thumbnails.remove(&old_path) {
+                    cx.drop_image(old_thumb, Some(window));
+                }
                 if let Some(next_path) = next_opt {
                     self.load_image(next_path, Some(window), cx);
                 } else {

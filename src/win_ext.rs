@@ -15,18 +15,20 @@ mod imp {
     use std::ffi::c_void;
     use std::process::Command;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-    use windows_core::BOOL;
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
-        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SendMessageW, SetWindowLongPtrW, SetWindowPos, WM_NCLBUTTONDOWN, WS_CAPTION,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+        HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+        SetWindowLongPtrW, SetWindowPos, WM_NCLBUTTONDOWN, WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
+    use windows_core::{BOOL, PCWSTR};
 
     fn hwnd_from_window(window: &Window) -> Option<HWND> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -36,6 +38,49 @@ mod imp {
                 Some(HWND(raw))
             }
             _ => None,
+        }
+    }
+
+    /// Apply the embedded resource ID `1` icon (`assets/simage.ico`) to the window titlebar & taskbar.
+    pub fn set_window_icon(window: &Window) {
+        let Some(hwnd) = hwnd_from_window(window) else {
+            return;
+        };
+        unsafe {
+            let Ok(hinst) = GetModuleHandleW(None) else {
+                return;
+            };
+            let res_id = PCWSTR(1usize as *const u16);
+            if let Ok(icon_big) = LoadImageW(
+                Some(hinst.into()),
+                res_id,
+                IMAGE_ICON,
+                48,
+                48,
+                LR_SHARED,
+            ) {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(icon_big.0 as isize)),
+                );
+            }
+            if let Ok(icon_small) = LoadImageW(
+                Some(hinst.into()),
+                res_id,
+                IMAGE_ICON,
+                16,
+                16,
+                LR_SHARED | LR_DEFAULTSIZE,
+            ) {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(icon_small.0 as isize)),
+                );
+            }
         }
     }
 
@@ -366,6 +411,7 @@ mod imp {
 mod imp {
     use anyhow::Result;
     use gpui::Window;
+    pub fn set_window_icon(_window: &Window) {}
     pub fn set_window_dark_mode(_window: &Window, _dark: bool) {}
     pub fn start_window_drag(_window: &Window) {}
     pub fn set_always_on_top(_window: &Window, _topmost: bool) {}
@@ -377,6 +423,10 @@ mod imp {
     pub fn unregister_windows_integration() -> Result<()> {
         Ok(())
     }
+}
+
+pub fn set_window_icon(window: &Window) {
+    imp::set_window_icon(window);
 }
 
 pub fn set_window_dark_mode(window: &Window, dark: bool) {

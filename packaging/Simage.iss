@@ -16,6 +16,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
 OutputBaseFilename=Simage-Setup-{#MyAppVersion}-win64
+SetupIconFile=..\assets\simage.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

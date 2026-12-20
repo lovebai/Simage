@@ -112,8 +112,13 @@ const ICONS: &[(&str, &str)] = &[
     ),
 ];
 
+const APP_LOGO_PNG: &[u8] = include_bytes!("../assets/simage.png");
+
 impl AssetSource for SimageAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == "icons/app_logo.png" {
+            return Ok(Some(Cow::Borrowed(APP_LOGO_PNG)));
+        }
         Ok(ICONS
             .iter()
             .find(|(k, _)| *k == path)

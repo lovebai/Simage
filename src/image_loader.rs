@@ -99,18 +99,57 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
     pub info: ImageInfo,
-    /// Original RGBA frames (with EXIF orientation already applied) for fast transform/crop/sampling.
-    pub rgba_frames: Arc<Vec<(RgbaImage, Delay)>>,
-    /// Ready-to-render BGRA GPU image for the untransformed image.
+    /// Single-copy BGRA GPU-ready image (no duplicate CPU RGBA buffer kept in RAM).
     pub render_image: Arc<RenderImage>,
 }
 
+/// Extract an RGBA8 copy of frame `frame_index` from a BGRA `RenderImage` on demand.
+fn render_image_frame_to_rgba(render_image: &RenderImage, frame_index: usize) -> Option<RgbaImage> {
+    let bytes = render_image.as_bytes(frame_index)?;
+    let sz = render_image.size(frame_index);
+    let w = sz.width.0.max(0) as u32;
+    let h = sz.height.0.max(0) as u32;
+    if w == 0 || h == 0 || bytes.len() < (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    let mut rgba_bytes = bytes[..(w as usize) * (h as usize) * 4].to_vec();
+    for px in rgba_bytes.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    RgbaImage::from_raw(w, h, rgba_bytes)
+}
+
+/// Sample a single pixel `(x, y)` directly from a BGRA `RenderImage` in O(1) with zero allocation.
+pub fn sample_bgra_pixel(render_image: &RenderImage, x: u32, y: u32) -> Option<[u8; 4]> {
+    let bytes = render_image.as_bytes(0)?;
+    let sz = render_image.size(0);
+    let w = sz.width.0.max(0) as u32;
+    let h = sz.height.0.max(0) as u32;
+    if w == 0 || h == 0 || x >= w || y >= h {
+        return None;
+    }
+    let off = ((y as usize) * (w as usize) + (x as usize)) * 4;
+    if off + 4 > bytes.len() {
+        return None;
+    }
+    // RenderImage stores BGRA -> return [R, G, B, A]
+    Some([bytes[off + 2], bytes[off + 1], bytes[off], bytes[off + 3]])
+}
+
 impl DecodedImage {
-    pub fn from_single_rgba(rgba: RgbaImage, format_name: String, color_type: String) -> Self {
+    pub fn from_single_rgba(mut rgba: RgbaImage, format_name: String, color_type: String) -> Self {
         let width = rgba.width();
         let height = rgba.height();
-        let rgba_frames = vec![(rgba, Delay::from_numer_denom_ms(100, 1))];
-        let render_image = build_render_image_from_rgba(&rgba_frames);
+        // Convert in-place: zero extra full-image clone!
+        rgba_to_bgra_in_place(&mut rgba);
+        let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
+        frames.push(Frame::from_parts(
+            rgba,
+            0,
+            0,
+            Delay::from_numer_denom_ms(100, 1),
+        ));
+        let render_image = Arc::new(RenderImage::new(frames));
         Self {
             info: ImageInfo {
                 width,
@@ -119,18 +158,17 @@ impl DecodedImage {
                 color_type,
                 frame_count: 1,
             },
-            rgba_frames: Arc::new(rgba_frames),
             render_image,
         }
     }
 
-    /// Apply transform to the first frame and return an RGBA image (for Save As / Crop / Color Picker).
+    /// Extract & transform the first frame as RGBA8 on demand (used only for Save As).
     pub fn transformed_first_rgba(&self, transform: ImageTransform) -> Option<RgbaImage> {
-        let (rgba, _) = self.rgba_frames.first()?;
+        let rgba = render_image_frame_to_rgba(&self.render_image, 0)?;
         if transform.is_identity() {
-            return Some(rgba.clone());
+            return Some(rgba);
         }
-        Some(transform_rgba(rgba, transform))
+        Some(transform_rgba(&rgba, transform))
     }
 
     /// Build a transformed `RenderImage` and return `(render_image, display_width, display_height)`.
@@ -139,16 +177,21 @@ impl DecodedImage {
             return (self.render_image.clone(), self.info.width, self.info.height);
         }
 
-        let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(self.rgba_frames.len());
+        let count = self.render_image.frame_count();
+        let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(count);
         let mut out_w = self.info.width;
         let mut out_h = self.info.height;
 
-        for (rgba, delay) in self.rgba_frames.iter() {
-            let mut rgba_out = transform_rgba(rgba, transform);
+        for i in 0..count {
+            let Some(rgba) = render_image_frame_to_rgba(&self.render_image, i) else {
+                continue;
+            };
+            let delay = self.render_image.delay(i);
+            let mut rgba_out = transform_rgba(&rgba, transform);
             out_w = rgba_out.width();
             out_h = rgba_out.height();
             rgba_to_bgra_in_place(&mut rgba_out);
-            frames.push(Frame::from_parts(rgba_out, 0, 0, *delay));
+            frames.push(Frame::from_parts(rgba_out, 0, 0, delay));
         }
 
         (Arc::new(RenderImage::new(frames)), out_w, out_h)
@@ -156,39 +199,39 @@ impl DecodedImage {
 
     /// Create a new cropped `DecodedImage` after applying the current transform.
     pub fn cropped(&self, transform: ImageTransform, rect: CropRect) -> Option<Self> {
-        let mut out_frames = Vec::with_capacity(self.rgba_frames.len());
+        let count = self.render_image.frame_count();
+        let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(count);
         let mut out_w = 0;
         let mut out_h = 0;
 
-        for (rgba, delay) in self.rgba_frames.iter() {
+        for i in 0..count {
+            let rgba = render_image_frame_to_rgba(&self.render_image, i)?;
+            let delay = self.render_image.delay(i);
             let base = if transform.is_identity() {
-                rgba.clone()
+                rgba
             } else {
-                transform_rgba(rgba, transform)
+                transform_rgba(&rgba, transform)
             };
             let cx = rect.x.min(base.width().saturating_sub(1));
             let cy = rect.y.min(base.height().saturating_sub(1));
             let cw = rect.width.min(base.width().saturating_sub(cx)).max(1);
             let ch = rect.height.min(base.height().saturating_sub(cy)).max(1);
-            let cropped = image::imageops::crop_imm(&base, cx, cy, cw, ch).to_image();
+            let mut cropped = image::imageops::crop_imm(&base, cx, cy, cw, ch).to_image();
             out_w = cropped.width();
             out_h = cropped.height();
-            out_frames.push((cropped, *delay));
+            rgba_to_bgra_in_place(&mut cropped);
+            frames.push(Frame::from_parts(cropped, 0, 0, delay));
         }
 
-        if out_frames.is_empty() {
+        if frames.is_empty() {
             return None;
         }
 
-        let render_image = build_render_image_from_rgba(&out_frames);
+        let render_image = Arc::new(RenderImage::new(frames));
         let mut info = self.info.clone();
         info.width = out_w;
         info.height = out_h;
-        Some(Self {
-            info,
-            rgba_frames: Arc::new(out_frames),
-            render_image,
-        })
+        Some(Self { info, render_image })
     }
 }
 
@@ -257,16 +300,6 @@ fn rgba_to_bgra_in_place(img: &mut RgbaImage) {
     for pixel in img.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-}
-
-fn build_render_image_from_rgba(rgba_frames: &[(RgbaImage, Delay)]) -> Arc<RenderImage> {
-    let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(rgba_frames.len());
-    for (rgba, delay) in rgba_frames {
-        let mut bgra = rgba.clone();
-        rgba_to_bgra_in_place(&mut bgra);
-        frames.push(Frame::from_parts(bgra, 0, 0, *delay));
-    }
-    Arc::new(RenderImage::new(frames))
 }
 
 const RAW_EXTENSIONS: &[&str] = &[
@@ -361,20 +394,21 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
                         let height = first_buf.height();
                         let frame_count = gif_frames.len();
 
-                        let rgba_frames: Vec<(RgbaImage, Delay)> = gif_frames
-                            .into_iter()
-                            .map(|f| {
-                                let delay = f.delay();
-                                let delay = if delay.numer_denom_ms().0 == 0 {
-                                    Delay::from_numer_denom_ms(100, 1)
-                                } else {
-                                    delay
-                                };
-                                (f.into_buffer(), delay)
-                            })
-                            .collect();
+                        let mut bgra_frames: SmallVec<[Frame; 1]> =
+                            SmallVec::with_capacity(frame_count);
+                        for f in gif_frames {
+                            let delay = f.delay();
+                            let delay = if delay.numer_denom_ms().0 == 0 {
+                                Delay::from_numer_denom_ms(100, 1)
+                            } else {
+                                delay
+                            };
+                            let mut buf = f.into_buffer();
+                            rgba_to_bgra_in_place(&mut buf);
+                            bgra_frames.push(Frame::from_parts(buf, 0, 0, delay));
+                        }
 
-                        let render_image = build_render_image_from_rgba(&rgba_frames);
+                        let render_image = Arc::new(RenderImage::new(bgra_frames));
                         return Ok(DecodedImage {
                             info: ImageInfo {
                                 width,
@@ -383,7 +417,6 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
                                 color_type: "RGBA8 (Animated)".to_string(),
                                 frame_count,
                             },
-                            rgba_frames: Arc::new(rgba_frames),
                             render_image,
                         });
                     }
@@ -721,15 +754,9 @@ pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Rende
 
     if WIC_PREFERRED_EXTENSIONS.contains(&ext.as_str()) || RAW_EXTENSIONS.contains(&ext.as_str()) {
         let decoded = decode_image_file(path)?;
-        let first = decoded
-            .rgba_frames
-            .first()
+        let first_rgba = render_image_frame_to_rgba(&decoded.render_image, 0)
             .ok_or_else(|| anyhow!("Empty image"))?;
-        let thumb = DynamicImage::ImageRgba8(first.0.clone()).resize(
-            max_w,
-            max_h,
-            FilterType::Triangle,
-        );
+        let thumb = DynamicImage::ImageRgba8(first_rgba).resize(max_w, max_h, FilterType::Triangle);
         let mut bgra = thumb.into_rgba8();
         rgba_to_bgra_in_place(&mut bgra);
         let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
@@ -791,34 +818,89 @@ impl ImageLruCache {
         }
     }
 
-    pub fn insert(&mut self, path: PathBuf, image: DecodedImage) {
-        if self.entries.contains_key(&path) {
+    pub fn insert(&mut self, path: PathBuf, image: DecodedImage) -> Option<DecodedImage> {
+        if let Some(old) = self.entries.insert(path.clone(), image) {
             if let Some(pos) = self.order.iter().position(|p| p == &path) {
                 self.order.remove(pos);
             }
-            self.order.push_back(path.clone());
-            self.entries.insert(path, image);
-            return;
+            self.order.push_back(path);
+            return Some(old);
         }
-        if self.entries.len() >= self.capacity {
+        let mut evicted = None;
+        if self.entries.len() > self.capacity {
             if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
+                evicted = self.entries.remove(&oldest);
             }
         }
-        self.order.push_back(path.clone());
-        self.entries.insert(path, image);
+        self.order.push_back(path);
+        evicted
     }
 
-    pub fn remove(&mut self, path: &Path) {
-        self.entries.remove(path);
+    pub fn remove(&mut self, path: &Path) -> Option<DecodedImage> {
         if let Some(pos) = self.order.iter().position(|p| p == path) {
             self.order.remove(pos);
         }
+        self.entries.remove(path)
     }
 
     #[allow(dead_code)]
-    pub fn clear(&mut self) {
-        self.entries.clear();
+    pub fn clear(&mut self) -> Vec<DecodedImage> {
         self.order.clear();
+        self.entries.drain().map(|(_, v)| v).collect()
+    }
+}
+
+/// Bounded LRU cache for gallery thumbnails so huge folders never leak RAM or GPU textures.
+pub struct ThumbnailLruCache {
+    capacity: usize,
+    entries: HashMap<PathBuf, Arc<RenderImage>>,
+    order: VecDeque<PathBuf>,
+}
+
+impl ThumbnailLruCache {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub fn contains_key(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    pub fn get(&self, path: &Path) -> Option<&Arc<RenderImage>> {
+        self.entries.get(path)
+    }
+
+    pub fn insert(&mut self, path: PathBuf, thumb: Arc<RenderImage>) -> Option<Arc<RenderImage>> {
+        if let Some(old) = self.entries.insert(path.clone(), thumb) {
+            if let Some(pos) = self.order.iter().position(|p| p == &path) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(path);
+            return Some(old);
+        }
+        let mut evicted = None;
+        if self.entries.len() > self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                evicted = self.entries.remove(&oldest);
+            }
+        }
+        self.order.push_back(path);
+        evicted
+    }
+
+    pub fn remove(&mut self, path: &Path) -> Option<Arc<RenderImage>> {
+        if let Some(pos) = self.order.iter().position(|p| p == path) {
+            self.order.remove(pos);
+        }
+        self.entries.remove(path)
+    }
+
+    pub fn drain_all(&mut self) -> Vec<Arc<RenderImage>> {
+        self.order.clear();
+        self.entries.drain().map(|(_, v)| v).collect()
     }
 }

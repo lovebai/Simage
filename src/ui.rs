@@ -815,6 +815,12 @@ fn render_canvas_content(
                 .items_center()
                 .gap(px(16.0))
                 .child(
+                    img("icons/app_logo.png")
+                        .w(px(64.0))
+                        .h(px(64.0))
+                        .rounded(px(14.0)),
+                )
+                .child(
                     div()
                         .text_2xl()
                         .font_weight(gpui::FontWeight::BOLD)
