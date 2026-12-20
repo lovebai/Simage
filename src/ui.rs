@@ -295,6 +295,10 @@ fn render_toolbar(
                         cx.listener(|this, _, window, cx| this.next_image(window, cx)),
                     ),
                 )
+                .child(
+                    icon_btn("btn-sort", "icons/sort.svg", s.sort_label, false, false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_sort_mode(cx))),
+                )
                 .child(toolbar_divider(theme))
                 .child(
                     icon_btn(
@@ -648,6 +652,10 @@ fn render_canvas(
         .cursor(cursor)
         .on_scroll(cx.listener(ImageViewer::handle_scroll_wheel))
         .on_mouse_down(MouseButton::Left, cx.listener(ImageViewer::handle_mouse_down))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(ImageViewer::handle_right_mouse_down),
+        )
         .on_mouse_move(cx.listener(ImageViewer::handle_mouse_move))
         .on_mouse_up(MouseButton::Left, cx.listener(ImageViewer::handle_mouse_up))
         // Main content
@@ -711,6 +719,10 @@ fn render_canvas(
         // Floating Crop Action Bar
         .when(viewer.crop_mode, |el| {
             el.child(render_crop_bar(viewer, theme, s, cx))
+        })
+        // Canvas Right-Click Context Menu
+        .when_some(viewer.context_menu_pos, |el, pos| {
+            el.child(render_context_menu(viewer, pos, canvas_size, theme, s, cx))
         })
         // Toast notification banner
         .when_some(viewer.toast_message.clone(), |el, msg| {
@@ -1025,7 +1037,28 @@ fn render_canvas_content(
                         .text_xs()
                         .text_color(theme.text_muted)
                         .child(s.welcome_hint_1)
-                        .child(s.welcome_hint_2),
+                        .child(s.welcome_hint_2)
+                        .child(
+                            div()
+                                .id("welcome-github-link")
+                                .mt(px(6.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .text_xs()
+                                .text_color(theme.accent)
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, _| this.open_github_repo()))
+                                .child(
+                                    svg()
+                                        .path("icons/github.svg")
+                                        .size(px(13.0))
+                                        .text_color(theme.accent),
+                                )
+                                .child("github.com/lovebai/Simage"),
+                        ),
                 ),
         )
         .into_any_element()
@@ -1440,6 +1473,32 @@ fn render_info_panel(
                         theme,
                     ))
                     .child(info_row(s.info_transform, transform_desc, theme))
+                    .when_some(current.exif.clone(), |el, exif| {
+                        el.child(div().h(px(1.0)).my(px(6.0)).bg(theme.border))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .pb(px(2.0))
+                                    .child(s.exif_title),
+                            )
+                            .when_some(exif.camera, |e, v| e.child(info_row(s.exif_camera, v, theme)))
+                            .when_some(exif.lens, |e, v| e.child(info_row(s.exif_lens, v, theme)))
+                            .when_some(exif.focal_length, |e, v| {
+                                e.child(info_row(s.exif_focal, v, theme))
+                            })
+                            .when_some(exif.aperture, |e, v| {
+                                e.child(info_row(s.exif_aperture, v, theme))
+                            })
+                            .when_some(exif.shutter_speed, |e, v| {
+                                e.child(info_row(s.exif_shutter, v, theme))
+                            })
+                            .when_some(exif.iso, |e, v| e.child(info_row(s.exif_iso, v, theme)))
+                            .when_some(exif.date_taken, |e, v| {
+                                e.child(info_row(s.exif_date, v, theme))
+                            })
+                    })
                     .child(div().h(px(1.0)).my(px(6.0)).bg(theme.border))
                     .child(
                         div()
@@ -1798,6 +1857,30 @@ fn render_help_overlay(
                                 }))
                                 .child(s.unregister_win_menu),
                         ),
+                )
+                .child(
+                    div()
+                        .id("help-github-btn")
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface)
+                        .hover(move |st| st.bg(theme.surface_hover))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .text_xs()
+                        .text_color(theme.accent)
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, _| this.open_github_repo()))
+                        .child(
+                            svg()
+                                .path("icons/github.svg")
+                                .size(px(14.0))
+                                .text_color(theme.accent),
+                        )
+                        .child(format!("{} · github.com/lovebai/Simage", s.github_repo)),
                 ),
         )
 }
@@ -1906,4 +1989,186 @@ fn render_delete_confirm_overlay(
                         ),
                 ),
         )
+}
+
+fn ctx_menu_item(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    danger: bool,
+    theme: Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w_full()
+        .px(px(12.0))
+        .py(px(6.0))
+        .rounded(px(5.0))
+        .text_xs()
+        .text_color(if danger { theme.danger } else { theme.text })
+        .hover(move |st| st.bg(theme.surface_hover))
+        .cursor(CursorStyle::PointingHand)
+        .child(label.into())
+}
+
+fn ctx_menu_sep(theme: Theme) -> impl IntoElement {
+    div().w_full().h(px(1.0)).my(px(4.0)).bg(theme.border)
+}
+
+fn render_context_menu(
+    viewer: &ImageViewer,
+    pos: Point<Pixels>,
+    canvas_size: Size<Pixels>,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    let menu_w = 220.0;
+    let menu_h = 370.0;
+    let cw = f32::from(canvas_size.width);
+    let ch = f32::from(canvas_size.height);
+    let left = f32::from(pos.x).min((cw - menu_w - 8.0).max(4.0)).max(4.0);
+    let top = f32::from(pos.y).min((ch - menu_h - 8.0).max(4.0)).max(4.0);
+
+    let has_img = viewer.current.is_some();
+
+    div()
+        .id("canvas-context-menu")
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(menu_w))
+        .p(px(5.0))
+        .rounded(px(8.0))
+        .bg(theme.panel_bg)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .when(has_img, |el| {
+            el.child(
+                ctx_menu_item("ctx-copy-img", s.copy_image, false, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.copy_image_to_clipboard(cx);
+                    },
+                )),
+            )
+            .child(
+                ctx_menu_item("ctx-copy-path", s.copy_full_path, false, theme).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.copy_current_path(cx);
+                    }),
+                ),
+            )
+            .child(
+                ctx_menu_item("ctx-save-as", s.save_as, false, theme).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.close_context_menu(cx);
+                        this.save_as_dialog(false, window, cx);
+                    },
+                )),
+            )
+            .child(ctx_menu_sep(theme))
+            .child(
+                ctx_menu_item("ctx-fit", s.fit, false, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.set_fit_to_window(cx);
+                    },
+                )),
+            )
+            .child(
+                ctx_menu_item("ctx-actual", s.actual_size, false, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.set_actual_size(cx);
+                    },
+                )),
+            )
+            .child(
+                ctx_menu_item("ctx-winfit", s.window_fit, false, theme).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.close_context_menu(cx);
+                        this.fit_window_to_image(window, cx);
+                    },
+                )),
+            )
+            .child(ctx_menu_sep(theme))
+            .child(
+                ctx_menu_item("ctx-rot-r", s.rotate_right, false, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.rotate_right(cx);
+                    },
+                )),
+            )
+            .child(
+                ctx_menu_item("ctx-crop", s.crop, false, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.toggle_crop_mode(cx);
+                    },
+                )),
+            )
+            .child(
+                ctx_menu_item("ctx-picker", s.color_picker, false, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.toggle_color_picker(cx);
+                    },
+                )),
+            )
+            .child(ctx_menu_sep(theme))
+        })
+        .child(
+            ctx_menu_item("ctx-frameless", s.frameless, false, theme).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.close_context_menu(cx);
+                    this.toggle_frameless(window, cx);
+                },
+            )),
+        )
+        .child(
+            ctx_menu_item("ctx-pin", s.pin_top, false, theme).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.close_context_menu(cx);
+                    this.toggle_always_on_top(window, cx);
+                },
+            )),
+        )
+        .child(
+            ctx_menu_item(
+                "ctx-sort",
+                format!("{} ({})", s.sort_label, viewer.sort_summary()),
+                false,
+                theme,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_context_menu(cx);
+                this.cycle_sort_mode(cx);
+            })),
+        )
+        .when(has_img, |el| {
+            el.child(ctx_menu_sep(theme))
+                .child(
+                    ctx_menu_item("ctx-reveal", s.reveal, false, theme).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.reveal_current(cx);
+                        },
+                    )),
+                )
+                .child(
+                    ctx_menu_item("ctx-delete", s.delete, true, theme).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.request_trash_current(cx);
+                        },
+                    )),
+                )
+        })
 }

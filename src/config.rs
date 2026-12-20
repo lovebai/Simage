@@ -1,4 +1,5 @@
 use crate::i18n::Language;
+use crate::library::{SortBy, SortOrder};
 use crate::theme::ThemeMode;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -15,6 +16,8 @@ pub struct AppConfig {
     pub show_info: bool,
     pub always_on_top: bool,
     pub zoom_locked: bool,
+    pub sort_by: SortBy,
+    pub sort_order: SortOrder,
     pub slideshow_interval_secs: u64,
     pub window_width: f32,
     pub window_height: f32,
@@ -32,6 +35,8 @@ impl Default for AppConfig {
             show_info: false,
             always_on_top: false,
             zoom_locked: false,
+            sort_by: SortBy::Name,
+            sort_order: SortOrder::Asc,
             slideshow_interval_secs: 3,
             window_width: 1240.0,
             window_height: 820.0,

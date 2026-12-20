@@ -1,7 +1,88 @@
 use anyhow::Result;
 use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SortBy {
+    #[default]
+    Name,
+    Modified,
+    Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SortOrder {
+    #[default]
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExifInfo {
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    pub focal_length: Option<String>,
+    pub aperture: Option<String>,
+    pub shutter_speed: Option<String>,
+    pub iso: Option<String>,
+    pub date_taken: Option<String>,
+}
+
+impl ExifInfo {
+    pub fn is_empty(&self) -> bool {
+        self.camera.is_none()
+            && self.lens.is_none()
+            && self.focal_length.is_none()
+            && self.aperture.is_none()
+            && self.shutter_speed.is_none()
+            && self.iso.is_none()
+            && self.date_taken.is_none()
+    }
+}
+
+pub fn read_exif_info(path: &Path) -> Option<ExifInfo> {
+    let file = fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let exif = exif::Reader::new().read_from_container(&mut reader).ok()?;
+
+    let field_str = |tag: exif::Tag| -> Option<String> {
+        exif.get_field(tag, exif::In::PRIMARY)
+            .map(|f| f.display_value().with_unit(&exif).to_string())
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty())
+    };
+
+    let make = field_str(exif::Tag::Make);
+    let model = field_str(exif::Tag::Model);
+    let camera = match (make, model) {
+        (Some(mk), Some(md)) => {
+            if md.to_ascii_lowercase().starts_with(&mk.to_ascii_lowercase()) {
+                Some(md)
+            } else {
+                Some(format!("{} {}", mk, md))
+            }
+        }
+        (None, Some(md)) => Some(md),
+        (Some(mk), None) => Some(mk),
+        (None, None) => None,
+    };
+
+    let info = ExifInfo {
+        camera,
+        lens: field_str(exif::Tag::LensModel),
+        focal_length: field_str(exif::Tag::FocalLength),
+        aperture: field_str(exif::Tag::FNumber),
+        shutter_speed: field_str(exif::Tag::ExposureTime),
+        iso: field_str(exif::Tag::PhotographicSensitivity).map(|v| format!("ISO {}", v)),
+        date_taken: field_str(exif::Tag::DateTimeOriginal).or_else(|| field_str(exif::Tag::DateTime)),
+    };
+
+    if info.is_empty() { None } else { Some(info) }
+}
 
 /// Supported image file extensions (lowercase).
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
@@ -113,11 +194,70 @@ pub struct ImageLibrary {
     pub files: Vec<PathBuf>,
     pub current_index: Option<usize>,
     pub current_dir: Option<PathBuf>,
+    pub sort_by: SortBy,
+    pub sort_order: SortOrder,
 }
 
 impl ImageLibrary {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(sort_by: SortBy, sort_order: SortOrder) -> Self {
+        Self {
+            sort_by,
+            sort_order,
+            ..Default::default()
+        }
+    }
+
+    pub fn set_sort(&mut self, sort_by: SortBy, sort_order: SortOrder) {
+        let current = self.current_path().cloned();
+        self.sort_by = sort_by;
+        self.sort_order = sort_order;
+        self.sort_files();
+        if let Some(cur) = current {
+            self.current_index = self.files.iter().position(|p| p == &cur).or(self.current_index);
+        }
+    }
+
+    fn sort_files(&mut self) {
+        let sort_by = self.sort_by;
+        let desc = self.sort_order == SortOrder::Desc;
+
+        // Pre-fetch metadata once for O(n) metadata syscalls during sort
+        let mut keyed: Vec<(PathBuf, SystemTime, u64)> = self
+            .files
+            .drain(..)
+            .map(|p| {
+                let (mtime, size) = match sort_by {
+                    SortBy::Name => (SystemTime::UNIX_EPOCH, 0),
+                    _ => fs::metadata(&p)
+                        .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()))
+                        .unwrap_or((SystemTime::UNIX_EPOCH, 0)),
+                };
+                (p, mtime, size)
+            })
+            .collect();
+
+        keyed.sort_by(|a, b| {
+            let ord = match sort_by {
+                SortBy::Name => {
+                    let an = a.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    let bn = b.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    natord::compare_ignore_case(an, bn)
+                }
+                SortBy::Modified => a.1.cmp(&b.1).then_with(|| {
+                    let an = a.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    let bn = b.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    natord::compare_ignore_case(an, bn)
+                }),
+                SortBy::Size => a.2.cmp(&b.2).then_with(|| {
+                    let an = a.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    let bn = b.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    natord::compare_ignore_case(an, bn)
+                }),
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+
+        self.files = keyed.into_iter().map(|(p, _, _)| p).collect();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -149,27 +289,16 @@ impl ImageLibrary {
     }
 
     fn scan_directory(&mut self, dir: &Path, target_file: Option<&Path>) -> Option<PathBuf> {
-        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        let entries: Vec<PathBuf> = fs::read_dir(dir)
             .ok()?
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.is_file() && is_supported_image(p))
             .collect();
 
-        entries.sort_by(|a, b| {
-            let a_name = a
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default();
-            let b_name = b
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default();
-            natord::compare_ignore_case(a_name, b_name)
-        });
-
         self.current_dir = Some(dir.to_path_buf());
         self.files = entries;
+        self.sort_files();
 
         if self.files.is_empty() {
             self.current_index = None;

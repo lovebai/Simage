@@ -4,7 +4,16 @@
   <img src="assets/simage.png" width="96" height="96" alt="Simage Logo" />
 </p>
 
-基于 **Rust + GPUI 0.3** 构建的高性能 GPU 加速看图软件，功能与交互参考 **ImageGlass**，支持多格式解码、中英双语、窗口自适应、真无边框模式、裁剪导出与实时取色，开箱即用。
+<p align="center">
+  <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/github/v/release/lovebai/Simage?style=flat-square&color=2563eb" alt="GitHub Release" /></a>
+  <a href="https://github.com/lovebai/Simage/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/lovebai/Simage/release.yml?style=flat-square" alt="Build Status" /></a>
+  <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
+</p>
+
+基于 **Rust + GPUI 0.3** 构建的高性能 GPU 加速看图软件，功能与交互参考 **ImageGlass**，支持多格式解码、中英双语、窗口自适应、真无边框模式、裁剪导出、EXIF 拍摄信息与实时取色，开箱即用。
+
+- 开源仓库：[https://github.com/lovebai/Simage](https://github.com/lovebai/Simage)
+- 下载发布版：[GitHub Releases](https://github.com/lovebai/Simage/releases)
 
 ---
 
@@ -22,12 +31,16 @@
   - 3 槽主图 LRU + 48 槽缩略图 LRU，淘汰时主动调用 `cx.drop_image` 释放 GPU 纹理
 
 ### 视口、窗口与交互
-- **缩放与平移**：鼠标滚轮缩放、左键拖拽平移、双击切换自适应 ↔ 100%、**缩放锁定（`L`）**
+- **以鼠标为中心缩放与平移**：滚轮以鼠标所在像素为锚点缩放、左键拖拽平移、双击切换自适应 ↔ 100%、**缩放锁定（`L`）**
+- **画布右键上下文菜单**：支持在画布任意位置右键呼出快捷菜单（复制图片、复制路径、另存为、适配/100%/窗体适配、旋转、裁剪、取色、无边框、置顶、排序、定位、删除），在无边框模式下同样顺手
+- **文件夹排序切换**：支持按 **文件名 / 修改时间 / 文件大小** 及 **升序 / 降序** 切换并自动持久化
 - **窗口自适应（`F9`）**：窗口自动缩放并居中贴合当前图片比例，开启后切图自动重新适配
 - **自适应无边框模式（`F11` / `F10`）**：移除系统标题栏与边框并隐藏全部控件，按图片比例贴合窗口；支持左键按住图片直接拖动窗口，切图自动适配尺寸，`Esc` / `F11` 退出（`Alt+Enter` 切换系统全屏）
 - **窗口置顶（`Ctrl+Shift+T`）**：支持置顶固定在所有窗口之上
 
-### 编辑、取色与界面体验
+### 编辑、取色、EXIF 与界面体验
+- **复制图片到剪贴板（`Ctrl+C`）**：直接将当前（含旋转/裁剪后的）位图写入 Windows 剪贴板，可直接粘贴至微信、QQ、飞书、文档与绘图软件
+- **EXIF 拍摄元数据展示**：在右侧属性面板自动解析展示相机型号、镜头、焦距、光圈、快门、ISO 与拍摄时间
 - **交互式裁剪（`C`）与另存为（`Ctrl+S`）**：框选遮罩 + 像素尺寸标尺，支持 `自由 / 1:1 / 4:3 / 16:9 / 3:2` 比例锁定，支持导出为 PNG / JPEG / WebP / BMP / TIFF / ICO / QOI
 - **实时颜色拾取器（`K`）**：悬停实时查看 `(X, Y)`、色块、HEX、RGB/RGBA、HSL，点击图片一键复制 HEX
 - **矢量图标与悬停提示**：全套内嵌 SVG 矢量工具栏图标，鼠标悬停显示中/英双语功能名称与快捷键提示
@@ -46,6 +59,7 @@
 | 快捷键 | 功能说明 |
 |---|---|
 | `Ctrl+O` / `Ctrl+Shift+O` | 打开图片 / 打开文件夹（也支持直接拖入窗口） |
+| `Ctrl+C` / `Ctrl+Shift+C` | 复制图片到剪贴板 / 复制完整文件路径 |
 | `Ctrl+S` | 另存为（支持 PNG / JPG / WebP / BMP / TIFF / ICO / QOI） |
 | `←` / `→` / `空格` / `Backspace` | 上一张 / 下一张 |
 | `Home` / `End` | 第一张 / 最后一张 |
@@ -80,5 +94,13 @@ cargo +stable-x86_64-pc-windows-gnu build
 .\packaging\unregister_associations.ps1
 ```
 
-> 如需生成 Windows 安装包（`Simage-Setup-0.2.0-win64.exe`），可使用 Inno Setup 编译 [packaging/Simage.iss](packaging/Simage.iss)。
+## 自动发布 (GitHub Actions)
+
+推送版本标签即可自动触发 [.github/workflows/release.yml](.github/workflows/release.yml) 在 `windows-latest` 上编译 Release 便携 ZIP、Inno Setup 安装包与 `SHA256SUMS.txt` 并发布到 GitHub Releases：
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
 > 本地未安装完整 Windows SDK 时，项目已通过 [.cargo/config.toml](.cargo/config.toml) 与 [tools/fxc_shim.rs](tools/fxc_shim.rs) 自动调用系统内置 `d3dcompiler_47.dll` 编译 GPUI D3D11 着色器。

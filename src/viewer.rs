@@ -4,7 +4,10 @@ use crate::image_loader::{
     CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache, decode_image_file,
     decode_thumbnail, sample_bgra_pixel, save_rgba_to_path,
 };
-use crate::library::{FileMetadataInfo, ImageLibrary, reveal_in_file_manager};
+use crate::library::{
+    ExifInfo, FileMetadataInfo, ImageLibrary, SortBy, SortOrder, read_exif_info,
+    reveal_in_file_manager,
+};
 use crate::theme::{Theme, ThemeMode};
 use crate::win_ext;
 use gpui::{
@@ -121,6 +124,8 @@ impl PickedColor {
     }
 }
 
+pub const GITHUB_REPO_URL: &str = "https://github.com/lovebai/Simage";
+
 #[derive(Debug, Clone)]
 pub struct LoadedDisplay {
     #[allow(dead_code)]
@@ -130,6 +135,7 @@ pub struct LoadedDisplay {
     pub display_width: u32,
     pub display_height: u32,
     pub file_meta: FileMetadataInfo,
+    pub exif: Option<ExifInfo>,
 }
 
 pub struct ImageViewer {
@@ -178,6 +184,7 @@ pub struct ImageViewer {
     pub show_info: bool,
     pub show_help: bool,
     pub pending_delete_confirm: bool,
+    pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
     pub window_fit_mode: bool,
     pub needs_window_fit: bool,
@@ -224,8 +231,8 @@ impl ImageViewer {
             always_on_top: config.always_on_top,
             zoom_locked: config.zoom_locked,
             slideshow_interval_secs: config.slideshow_interval_secs.max(1),
+            library: ImageLibrary::new(config.sort_by, config.sort_order),
             config,
-            library: ImageLibrary::new(),
             cache: ImageLruCache::new(3),
             thumbnails: ThumbnailLruCache::new(48),
             pending_thumbs: HashSet::new(),
@@ -251,6 +258,7 @@ impl ImageViewer {
             picked_color: None,
             show_help: false,
             pending_delete_confirm: false,
+            context_menu_pos: None,
             frameless_mode: false,
             window_fit_mode: false,
             needs_window_fit: false,
@@ -286,6 +294,8 @@ impl ImageViewer {
         self.config.show_info = self.show_info;
         self.config.always_on_top = self.always_on_top;
         self.config.zoom_locked = self.zoom_locked;
+        self.config.sort_by = self.library.sort_by;
+        self.config.sort_order = self.library.sort_order;
         self.config.slideshow_interval_secs = self.slideshow_interval_secs;
         if let Some(dir) = &self.library.current_dir {
             self.config.last_opened_dir = Some(dir.clone());
@@ -498,7 +508,13 @@ impl ImageViewer {
         }
     }
 
-    fn build_loaded_display(&self, path: PathBuf, decoded: DecodedImage, file_meta: FileMetadataInfo) -> LoadedDisplay {
+    fn build_loaded_display(
+        &self,
+        path: PathBuf,
+        decoded: DecodedImage,
+        file_meta: FileMetadataInfo,
+        exif: Option<ExifInfo>,
+    ) -> LoadedDisplay {
         let (render_image, w, h) = decoded.with_transform(self.transform);
         LoadedDisplay {
             path,
@@ -507,6 +523,7 @@ impl ImageViewer {
             display_width: w,
             display_height: h,
             file_meta,
+            exif,
         }
     }
 
@@ -540,7 +557,8 @@ impl ImageViewer {
         // Fast path: LRU cache hit
         if let Some(decoded) = self.cache.get(&path) {
             let file_meta = FileMetadataInfo::from_path(&path);
-            self.current = Some(self.build_loaded_display(path, decoded, file_meta));
+            let exif = read_exif_info(&path);
+            self.current = Some(self.build_loaded_display(path, decoded, file_meta, exif));
             self.loading_path = None;
             self.recompute_fit_zoom();
             if self.window_fit_mode || self.frameless_mode {
@@ -564,7 +582,8 @@ impl ImageViewer {
                 .spawn(async move {
                     let decoded = decode_image_file(&decode_path)?;
                     let meta = FileMetadataInfo::from_path(&decode_path);
-                    Ok::<_, anyhow::Error>((decoded, meta))
+                    let exif = read_exif_info(&decode_path);
+                    Ok::<_, anyhow::Error>((decoded, meta, exif))
                 })
                 .await;
 
@@ -574,7 +593,7 @@ impl ImageViewer {
                 }
                 viewer.loading_path = None;
                 match result {
-                    Ok((decoded, file_meta)) => {
+                    Ok((decoded, file_meta, exif)) => {
                         if let Some(evicted) = viewer.cache.insert(load_path.clone(), decoded.clone()) {
                             cx.drop_image(evicted.render_image, None);
                         }
@@ -587,6 +606,7 @@ impl ImageViewer {
                             load_path,
                             decoded,
                             file_meta,
+                            exif,
                         ));
                         viewer.error_message = None;
                         viewer.recompute_fit_zoom();
@@ -819,11 +839,12 @@ impl ImageViewer {
         };
         let path = current.path.clone();
         let meta = current.file_meta.clone();
+        let exif = current.exif.clone();
         self.transform.reset();
         self.crop_mode = false;
         self.crop_selection = None;
         self.crop_dragging = false;
-        self.current = Some(self.build_loaded_display(path, new_decoded, meta));
+        self.current = Some(self.build_loaded_display(path, new_decoded, meta, exif));
         self.pan_offset = Point::default();
         self.zoom_mode = ZoomMode::FitToWindow;
         self.recompute_fit_zoom();
@@ -963,6 +984,31 @@ impl ImageViewer {
         let new_scale = (current_scale * factor).clamp(0.05, 16.0);
         self.zoom_mode = ZoomMode::Custom;
         self.zoom_scale = new_scale;
+        cx.notify();
+    }
+
+    /// Zoom smoothly anchored at the mouse cursor position so the pixel under the cursor stays stationary.
+    pub fn zoom_at(&mut self, factor: f32, cursor_window_pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            return;
+        }
+        let old_scale = self.effective_zoom(self.last_canvas_size);
+        let new_scale = (old_scale * factor).clamp(0.05, 16.0);
+        let ratio = new_scale / old_scale.max(0.0001);
+
+        let cw = f32::from(self.last_canvas_size.width);
+        let ch = f32::from(self.last_canvas_size.height);
+        let rel_x = (f32::from(cursor_window_pos.x) - f32::from(self.last_canvas_origin.x)) - cw * 0.5;
+        let rel_y = (f32::from(cursor_window_pos.y) - f32::from(self.last_canvas_origin.y)) - ch * 0.5;
+
+        let old_pan_x = f32::from(self.pan_offset.x);
+        let old_pan_y = f32::from(self.pan_offset.y);
+        let new_pan_x = rel_x - (rel_x - old_pan_x) * ratio;
+        let new_pan_y = rel_y - (rel_y - old_pan_y) * ratio;
+
+        self.zoom_mode = ZoomMode::Custom;
+        self.zoom_scale = new_scale;
+        self.pan_offset = Point::new(px(new_pan_x), px(new_pan_y));
         cx.notify();
     }
 
@@ -1217,6 +1263,79 @@ impl ImageViewer {
         }
     }
 
+    pub fn copy_image_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        let Some(bgra) = current.render_image.as_bytes(0) else {
+            return;
+        };
+        match win_ext::copy_bgra_to_clipboard(current.display_width, current.display_height, bgra) {
+            Ok(()) => {
+                let msg = self.s().toast_copied_image;
+                self.show_toast(msg, cx);
+            }
+            Err(err) => {
+                self.show_toast(format!("Copy failed: {}", err), cx);
+            }
+        }
+    }
+
+    pub fn sort_summary(&self) -> String {
+        let s = self.s();
+        let by = match self.library.sort_by {
+            SortBy::Name => s.sort_name,
+            SortBy::Modified => s.sort_modified,
+            SortBy::Size => s.sort_size,
+        };
+        let ord = match self.library.sort_order {
+            SortOrder::Asc => s.sort_asc,
+            SortOrder::Desc => s.sort_desc,
+        };
+        format!("{} · {}", by, ord)
+    }
+
+    pub fn cycle_sort_mode(&mut self, cx: &mut Context<Self>) {
+        let (next_by, next_order) = match (self.library.sort_by, self.library.sort_order) {
+            (SortBy::Name, SortOrder::Asc) => (SortBy::Name, SortOrder::Desc),
+            (SortBy::Name, SortOrder::Desc) => (SortBy::Modified, SortOrder::Desc),
+            (SortBy::Modified, SortOrder::Desc) => (SortBy::Modified, SortOrder::Asc),
+            (SortBy::Modified, SortOrder::Asc) => (SortBy::Size, SortOrder::Desc),
+            (SortBy::Size, SortOrder::Desc) => (SortBy::Size, SortOrder::Asc),
+            (SortBy::Size, SortOrder::Asc) => (SortBy::Name, SortOrder::Asc),
+        };
+        self.library.set_sort(next_by, next_order);
+        self.persist_config(None);
+        self.schedule_visible_thumbnails(cx);
+        let msg = format!("{}: {}", self.s().toast_sort_changed, self.sort_summary());
+        self.show_toast(msg, cx);
+        cx.notify();
+    }
+
+    pub fn open_github_repo(&mut self) {
+        win_ext::open_url_in_browser(GITHUB_REPO_URL);
+    }
+
+    pub fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu_pos.is_some() {
+            self.context_menu_pos = None;
+            cx.notify();
+        }
+    }
+
+    pub fn handle_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window, cx);
+        let rx = f32::from(event.position.x) - f32::from(self.last_canvas_origin.x);
+        let ry = f32::from(event.position.y) - f32::from(self.last_canvas_origin.y);
+        self.context_menu_pos = Some(Point::new(px(rx), px(ry)));
+        cx.notify();
+    }
+
     pub fn copy_current_path(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.library.current_path() {
             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -1366,6 +1485,7 @@ impl ImageViewer {
             (true, false, false, "r") => self.rotate_right(cx),
             (true, false, false, "l") => self.rotate_left(cx),
             (true, false, false, "e") => self.reveal_current(cx),
+            (true, false, false, "c") => self.copy_image_to_clipboard(cx),
             (true, true, false, "c") => self.copy_current_path(cx),
             (false, false, true, "enter") => window.toggle_fullscreen(),
             (false, _, false, "right") | (false, _, false, "space") | (false, _, false, "pagedown") => {
@@ -1414,7 +1534,10 @@ impl ImageViewer {
             (false, _, false, "delete") => self.request_trash_current(cx),
             (false, _, false, "f1") | (false, _, false, "?") => self.toggle_help(cx),
             (false, _, false, "escape") => {
-                if self.show_help {
+                if self.context_menu_pos.is_some() {
+                    self.context_menu_pos = None;
+                    cx.notify();
+                } else if self.show_help {
                     self.show_help = false;
                     cx.notify();
                 } else if self.crop_mode {
@@ -1450,7 +1573,8 @@ impl ImageViewer {
             return;
         }
         let factor = if delta_y > 0.0 { 1.15 } else { 1.0 / 1.15 };
-        self.zoom_by(factor, cx);
+        self.context_menu_pos = None;
+        self.zoom_at(factor, event.position, cx);
     }
 
     pub fn handle_mouse_down(
@@ -1460,6 +1584,10 @@ impl ImageViewer {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        if self.context_menu_pos.is_some() {
+            self.context_menu_pos = None;
+            cx.notify();
+        }
         if event.button != MouseButton::Left || self.current.is_none() {
             return;
         }

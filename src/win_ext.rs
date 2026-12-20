@@ -14,12 +14,17 @@ mod imp {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
     use std::process::Command;
-    use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        BI_RGB, BITMAPINFOHEADER, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+        MonitorFromWindow,
+    };
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
@@ -394,6 +399,76 @@ mod imp {
         Ok(())
     }
 
+    /// Copy a 32-bit BGRA image directly to the Windows clipboard as `CF_DIB` (universal bottom-up 32bpp).
+    pub fn copy_bgra_to_clipboard(width: u32, height: u32, bgra: &[u8]) -> Result<()> {
+        const CF_DIB: u32 = 8;
+        let pixel_bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| anyhow!("Image dimensions overflow"))?;
+        if width == 0 || height == 0 || bgra.len() < pixel_bytes {
+            return Err(anyhow!("Invalid image buffer for clipboard"));
+        }
+
+        let header = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: height as i32,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            biSizeImage: pixel_bytes as u32,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        };
+
+        let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
+        let total_size = header_size + pixel_bytes;
+
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, total_size)?;
+            let ptr = GlobalLock(hmem) as *mut u8;
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(hmem));
+                return Err(anyhow!("GlobalLock failed"));
+            }
+
+            std::ptr::copy_nonoverlapping(
+                (&header as *const BITMAPINFOHEADER).cast::<u8>(),
+                ptr,
+                header_size,
+            );
+
+            let stride = (width as usize) * 4;
+            let dst_pixels = ptr.add(header_size);
+            for y in 0..(height as usize) {
+                let src_row = bgra.as_ptr().add((height as usize - 1 - y) * stride);
+                let dst_row = dst_pixels.add(y * stride);
+                std::ptr::copy_nonoverlapping(src_row, dst_row, stride);
+            }
+            let _ = GlobalUnlock(hmem);
+
+            if OpenClipboard(None).is_err() {
+                let _ = GlobalFree(Some(hmem));
+                return Err(anyhow!("Failed to open Windows clipboard"));
+            }
+            let _ = EmptyClipboard();
+            let set_res = SetClipboardData(CF_DIB, Some(HANDLE(hmem.0)));
+            let _ = CloseClipboard();
+            if set_res.is_err() {
+                let _ = GlobalFree(Some(hmem));
+                return Err(anyhow!("SetClipboardData failed"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn open_url_in_browser(url: &str) {
+        let _ = Command::new("explorer").arg(url).spawn();
+    }
+
     /// Remove per-user HKCU Explorer context menu & file associations.
     pub fn unregister_windows_integration() -> Result<()> {
         for key in [
@@ -439,6 +514,10 @@ mod imp {
         _frameless: bool,
     ) {
     }
+    pub fn copy_bgra_to_clipboard(_width: u32, _height: u32, _bgra: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    pub fn open_url_in_browser(_url: &str) {}
     pub fn register_windows_integration() -> Result<()> {
         Ok(())
     }
@@ -487,6 +566,14 @@ pub fn fit_hwnd_to_image_size(
     imp::fit_hwnd_to_image_size(
         raw_hwnd, scale, img_w, img_h, chrome_w, chrome_h, frameless,
     );
+}
+
+pub fn copy_bgra_to_clipboard(width: u32, height: u32, bgra: &[u8]) -> Result<()> {
+    imp::copy_bgra_to_clipboard(width, height, bgra)
+}
+
+pub fn open_url_in_browser(url: &str) {
+    imp::open_url_in_browser(url);
 }
 
 pub fn register_windows_integration() -> Result<()> {
