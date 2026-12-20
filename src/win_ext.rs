@@ -23,10 +23,10 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
-        HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-        SetWindowLongPtrW, SetWindowPos, WM_NCLBUTTONDOWN, WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+        HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsZoomed, LR_DEFAULTSIZE, LR_SHARED,
+        LoadImageW, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCLBUTTONDOWN,
+        WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows_core::{BOOL, PCWSTR};
 
@@ -84,10 +84,12 @@ mod imp {
         }
     }
 
-    pub fn set_window_dark_mode(window: &Window, dark: bool) {
-        let Some(hwnd) = hwnd_from_window(window) else {
-            return;
-        };
+    pub fn raw_hwnd_from_window(window: &Window) -> Option<isize> {
+        hwnd_from_window(window).map(|h| h.0 as isize)
+    }
+
+    pub fn set_hwnd_dark_mode(raw_hwnd: isize, dark: bool) {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
         let value = BOOL::from(dark);
         unsafe {
             let _ = DwmSetWindowAttribute(
@@ -96,7 +98,6 @@ mod imp {
                 (&raw const value).cast(),
                 std::mem::size_of::<BOOL>() as u32,
             );
-            // Force non-client frame repaint so titlebar updates immediately
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -106,6 +107,12 @@ mod imp {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
+        }
+    }
+
+    pub fn set_window_dark_mode(window: &Window, dark: bool) {
+        if let Some(raw) = raw_hwnd_from_window(window) {
+            set_hwnd_dark_mode(raw, dark);
         }
     }
 
@@ -146,10 +153,8 @@ mod imp {
         }
     }
 
-    pub fn set_frameless_mode(window: &Window, frameless: bool) {
-        let Some(hwnd) = hwnd_from_window(window) else {
-            return;
-        };
+    pub fn set_hwnd_frameless(raw_hwnd: isize, frameless: bool) {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
         let chrome_mask = (WS_CAPTION.0
             | WS_THICKFRAME.0
             | WS_MINIMIZEBOX.0
@@ -175,20 +180,22 @@ mod imp {
         }
     }
 
-    pub fn fit_window_to_client_size(
-        window: &Window,
-        desired_client_w: f32,
-        desired_client_h: f32,
+    pub fn fit_hwnd_to_image_size(
+        raw_hwnd: isize,
+        scale: f32,
+        img_w: f32,
+        img_h: f32,
+        chrome_w: f32,
+        chrome_h: f32,
         frameless: bool,
     ) {
-        let Some(hwnd) = hwnd_from_window(window) else {
-            return;
-        };
-        let scale = window.scale_factor();
-        let target_client_w = (desired_client_w * scale).round() as i32;
-        let target_client_h = (desired_client_h * scale).round() as i32;
+        let hwnd = HWND(raw_hwnd as *mut c_void);
 
         unsafe {
+            if IsZoomed(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+
             let mut win_rect = RECT::default();
             let mut cli_rect = RECT::default();
             if GetWindowRect(hwnd, &mut win_rect).is_err()
@@ -227,28 +234,30 @@ mod imp {
             let min_w = if frameless {
                 (160.0 * scale) as i32
             } else {
-                (420.0 * scale) as i32
+                (480.0 * scale) as i32
             };
             let min_h = if frameless {
                 (120.0 * scale) as i32
             } else {
-                (300.0 * scale) as i32
+                (320.0 * scale) as i32
             };
 
-            // Preserve image aspect ratio when clamped to screen bounds in frameless/fit mode
-            let mut fit_client_w = target_client_w;
-            let mut fit_client_h = target_client_h;
-            let avail_w = (max_w - nc_w).max(min_w);
-            let avail_h = (max_h - nc_h).max(min_h);
-            if fit_client_w > avail_w || fit_client_h > avail_h {
-                let ratio = (avail_w as f32 / fit_client_w.max(1) as f32)
-                    .min(avail_h as f32 / fit_client_h.max(1) as f32);
-                fit_client_w = ((fit_client_w as f32) * ratio).round() as i32;
-                fit_client_h = ((fit_client_h as f32) * ratio).round() as i32;
+            let chrome_w_px = (chrome_w * scale).round() as i32;
+            let chrome_h_px = (chrome_h * scale).round() as i32;
+            let avail_img_w = (max_w - nc_w - chrome_w_px).max(64) as f32;
+            let avail_img_h = (max_h - nc_h - chrome_h_px).max(64) as f32;
+
+            let mut fit_img_w = img_w * scale;
+            let mut fit_img_h = img_h * scale;
+            if fit_img_w > avail_img_w || fit_img_h > avail_img_h {
+                let ratio = (avail_img_w / fit_img_w.max(1.0))
+                    .min(avail_img_h / fit_img_h.max(1.0));
+                fit_img_w *= ratio;
+                fit_img_h *= ratio;
             }
 
-            let new_w = (fit_client_w + nc_w).clamp(min_w, max_w);
-            let new_h = (fit_client_h + nc_h).clamp(min_h, max_h);
+            let new_w = (fit_img_w.round() as i32 + chrome_w_px + nc_w).clamp(min_w, max_w);
+            let new_h = (fit_img_h.round() as i32 + chrome_h_px + nc_h).clamp(min_h, max_h);
 
             let cur_cx = (win_rect.left + win_rect.right) / 2;
             let cur_cy = (win_rect.top + win_rect.bottom) / 2;
@@ -411,12 +420,25 @@ mod imp {
 mod imp {
     use anyhow::Result;
     use gpui::Window;
+    pub fn raw_hwnd_from_window(_window: &Window) -> Option<isize> {
+        None
+    }
     pub fn set_window_icon(_window: &Window) {}
+    pub fn set_hwnd_dark_mode(_raw_hwnd: isize, _dark: bool) {}
     pub fn set_window_dark_mode(_window: &Window, _dark: bool) {}
     pub fn start_window_drag(_window: &Window) {}
     pub fn set_always_on_top(_window: &Window, _topmost: bool) {}
-    pub fn set_frameless_mode(_window: &Window, _frameless: bool) {}
-    pub fn fit_window_to_client_size(_window: &Window, _w: f32, _h: f32, _frameless: bool) {}
+    pub fn set_hwnd_frameless(_raw_hwnd: isize, _frameless: bool) {}
+    pub fn fit_hwnd_to_image_size(
+        _raw_hwnd: isize,
+        _scale: f32,
+        _img_w: f32,
+        _img_h: f32,
+        _chrome_w: f32,
+        _chrome_h: f32,
+        _frameless: bool,
+    ) {
+    }
     pub fn register_windows_integration() -> Result<()> {
         Ok(())
     }
@@ -425,8 +447,16 @@ mod imp {
     }
 }
 
+pub fn raw_hwnd_from_window(window: &Window) -> Option<isize> {
+    imp::raw_hwnd_from_window(window)
+}
+
 pub fn set_window_icon(window: &Window) {
     imp::set_window_icon(window);
+}
+
+pub fn set_hwnd_dark_mode(raw_hwnd: isize, dark: bool) {
+    imp::set_hwnd_dark_mode(raw_hwnd, dark);
 }
 
 pub fn set_window_dark_mode(window: &Window, dark: bool) {
@@ -441,17 +471,22 @@ pub fn set_always_on_top(window: &Window, topmost: bool) {
     imp::set_always_on_top(window, topmost);
 }
 
-pub fn set_frameless_mode(window: &Window, frameless: bool) {
-    imp::set_frameless_mode(window, frameless);
+pub fn set_hwnd_frameless(raw_hwnd: isize, frameless: bool) {
+    imp::set_hwnd_frameless(raw_hwnd, frameless);
 }
 
-pub fn fit_window_to_client_size(
-    window: &Window,
-    desired_client_w: f32,
-    desired_client_h: f32,
+pub fn fit_hwnd_to_image_size(
+    raw_hwnd: isize,
+    scale: f32,
+    img_w: f32,
+    img_h: f32,
+    chrome_w: f32,
+    chrome_h: f32,
     frameless: bool,
 ) {
-    imp::fit_window_to_client_size(window, desired_client_w, desired_client_h, frameless);
+    imp::fit_hwnd_to_image_size(
+        raw_hwnd, scale, img_w, img_h, chrome_w, chrome_h, frameless,
+    );
 }
 
 pub fn register_windows_integration() -> Result<()> {

@@ -20,7 +20,7 @@ pub fn render_viewer(
 ) -> impl IntoElement {
     if viewer.needs_window_fit {
         viewer.needs_window_fit = false;
-        viewer.apply_window_fit(window);
+        viewer.schedule_window_fit(window, cx);
     }
 
     let theme = viewer.theme();

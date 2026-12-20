@@ -983,8 +983,9 @@ impl ImageViewer {
         cx.notify();
     }
 
-    /// Perform the actual Win32 window resize to fit the currently loaded image.
-    pub fn apply_window_fit(&mut self, window: &Window) {
+    /// Schedule an asynchronous Win32 window resize (outside GPUI's AppCell borrow) so `WM_SIZE`
+    /// is processed cleanly by GPUI and the image immediately re-centers and fits the new viewport.
+    pub fn schedule_window_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(current) = &self.current else {
             return;
         };
@@ -1014,11 +1015,33 @@ impl ImageViewer {
         };
         let pad = if self.frameless_mode { 0.0 } else { 28.0 };
 
-        let target_w = img_w + info_w + pad;
-        let target_h = img_h + toolbar_h + gallery_h + status_h + pad;
+        let chrome_w = info_w + pad;
+        let chrome_h = toolbar_h + gallery_h + status_h + pad;
+        let frameless = self.frameless_mode;
 
+        let Some(raw_hwnd) = win_ext::raw_hwnd_from_window(window) else {
+            return;
+        };
+        let scale = window.scale_factor();
         self.pan_offset = Point::default();
-        win_ext::fit_window_to_client_size(window, target_w, target_h, self.frameless_mode);
+
+        cx.spawn_in(window, async move |this, cx| {
+            // Run SetWindowPos OUTSIDE any cx.update() borrow so WM_SIZE is handled cleanly by GPUI
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            win_ext::fit_hwnd_to_image_size(raw_hwnd, scale, img_w, img_h, chrome_w, chrome_h, frameless);
+            cx.background_executor()
+                .timer(Duration::from_millis(24))
+                .await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                viewer.pan_offset = Point::default();
+                viewer.recompute_fit_zoom();
+                window.refresh();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// F9: Toggle Window Fit mode (auto-fits window to image now & on image switch).
@@ -1026,7 +1049,7 @@ impl ImageViewer {
         self.window_fit_mode = !self.window_fit_mode;
         if self.window_fit_mode {
             self.zoom_mode = ZoomMode::FitToWindow;
-            self.apply_window_fit(window);
+            self.schedule_window_fit(window, cx);
             let msg = self.s().toast_window_fit;
             self.show_toast(msg, cx);
         } else {
@@ -1040,15 +1063,39 @@ impl ImageViewer {
 
     pub fn toggle_frameless(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frameless_mode = !self.frameless_mode;
-        win_ext::set_frameless_mode(window, self.frameless_mode);
-        if self.frameless_mode {
+        let frameless = self.frameless_mode;
+        let is_dark = self.theme_mode == ThemeMode::Dark;
+        let raw_hwnd = win_ext::raw_hwnd_from_window(window);
+        if frameless {
             self.window_fit_mode = true;
             self.zoom_mode = ZoomMode::FitToWindow;
-            self.apply_window_fit(window);
-        } else {
-            // Re-apply theme dark mode to restored titlebar
-            win_ext::set_window_dark_mode(window, self.theme_mode == ThemeMode::Dark);
+            self.pan_offset = Point::default();
         }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+            if let Some(hwnd) = raw_hwnd {
+                win_ext::set_hwnd_frameless(hwnd, frameless);
+                if !frameless {
+                    win_ext::set_hwnd_dark_mode(hwnd, is_dark);
+                }
+            }
+            if frameless {
+                let _ = this.update_in(cx, |viewer, window, cx| {
+                    viewer.schedule_window_fit(window, cx);
+                });
+            } else {
+                let _ = this.update_in(cx, |viewer, window, cx| {
+                    viewer.pan_offset = Point::default();
+                    viewer.recompute_fit_zoom();
+                    window.refresh();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
         let msg = if self.frameless_mode {
             self.s().toast_frameless_on
         } else {
@@ -1059,19 +1106,46 @@ impl ImageViewer {
     }
 
     pub fn toggle_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_hwnd = win_ext::raw_hwnd_from_window(window);
         if self.frameless_mode && self.window_fit_mode {
             self.frameless_mode = false;
             self.window_fit_mode = false;
-            win_ext::set_frameless_mode(window, false);
-            win_ext::set_window_dark_mode(window, self.theme_mode == ThemeMode::Dark);
+            let is_dark = self.theme_mode == ThemeMode::Dark;
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                if let Some(hwnd) = raw_hwnd {
+                    win_ext::set_hwnd_frameless(hwnd, false);
+                    win_ext::set_hwnd_dark_mode(hwnd, is_dark);
+                }
+                let _ = this.update_in(cx, |viewer, window, cx| {
+                    viewer.pan_offset = Point::default();
+                    viewer.recompute_fit_zoom();
+                    window.refresh();
+                    cx.notify();
+                });
+            })
+            .detach();
             let msg = self.s().toast_frameless_off;
             self.show_toast(msg, cx);
         } else {
             self.frameless_mode = true;
             self.window_fit_mode = true;
             self.zoom_mode = ZoomMode::FitToWindow;
-            win_ext::set_frameless_mode(window, true);
-            self.apply_window_fit(window);
+            self.pan_offset = Point::default();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                if let Some(hwnd) = raw_hwnd {
+                    win_ext::set_hwnd_frameless(hwnd, true);
+                }
+                let _ = this.update_in(cx, |viewer, window, cx| {
+                    viewer.schedule_window_fit(window, cx);
+                });
+            })
+            .detach();
             let msg = self.s().toast_frameless_fit_on;
             self.show_toast(msg, cx);
         }
