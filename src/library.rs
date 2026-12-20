@@ -24,9 +24,23 @@ pub fn is_supported_image(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Strip Windows verbatim `\\?\` prefix so paths display and copy cleanly.
+pub fn clean_display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FileMetadataInfo {
     pub file_name: String,
+    pub folder_path: String,
+    #[allow(dead_code)]
     pub full_path: String,
     pub file_size_bytes: u64,
     pub modified_str: String,
@@ -41,7 +55,11 @@ impl FileMetadataInfo {
             .and_then(|s| s.to_str())
             .unwrap_or("Unknown")
             .to_string();
-        let full_path = path.to_string_lossy().to_string();
+        let full_path = clean_display_path(path);
+        let folder_path = path
+            .parent()
+            .map(clean_display_path)
+            .unwrap_or_else(|| "-".to_string());
         let extension = path
             .extension()
             .and_then(|s| s.to_str())
@@ -65,6 +83,7 @@ impl FileMetadataInfo {
 
         Self {
             file_name,
+            folder_path,
             full_path,
             file_size_bytes,
             modified_str,

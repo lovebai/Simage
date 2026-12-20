@@ -1220,7 +1220,7 @@ impl ImageViewer {
     pub fn copy_current_path(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.library.current_path() {
             cx.write_to_clipboard(ClipboardItem::new_string(
-                path.to_string_lossy().to_string(),
+                crate::library::clean_display_path(path),
             ));
             let msg = self.s().toast_copied_path;
             self.show_toast(msg, cx);

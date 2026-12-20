@@ -1301,6 +1301,18 @@ fn render_color_picker_hud(
         })
 }
 
+/// Insert zero-width spaces after path separators so long Windows paths wrap cleanly at folder boundaries.
+fn wrappable_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 16);
+    for ch in path.chars() {
+        out.push(ch);
+        if ch == '\\' || ch == '/' {
+            out.push('\u{200B}');
+        }
+    }
+    out
+}
+
 fn info_row(label: &'static str, value: impl Into<SharedString>, theme: Theme) -> impl IntoElement {
     div()
         .w_full()
@@ -1319,9 +1331,12 @@ fn info_row(label: &'static str, value: impl Into<SharedString>, theme: Theme) -
         )
         .child(
             div()
+                .min_w_0()
+                .flex_1()
                 .text_xs()
                 .text_color(theme.text)
                 .text_right()
+                .overflow_hidden()
                 .child(value.into()),
         )
 }
@@ -1334,8 +1349,10 @@ fn render_info_panel(
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
     div()
+        .id("simage-info-panel")
         .w(px(INFO_PANEL_WIDTH))
         .h_full()
+        .overflow_y_scroll()
         .bg(theme.panel_bg)
         .border_l_1()
         .border_color(theme.border)
@@ -1424,15 +1441,58 @@ fn render_info_panel(
                     ))
                     .child(info_row(s.info_transform, transform_desc, theme))
                     .child(div().h(px(1.0)).my(px(6.0)).bg(theme.border))
-                    .child(div().text_xs().text_color(theme.text_muted).child(s.info_path))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme.text)
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_xs().text_color(theme.text_muted).child(s.info_path))
+                            .child(
+                                div()
+                                    .id("info-reveal-link")
+                                    .text_xs()
+                                    .text_color(theme.accent)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.reveal_current(cx)),
+                                    )
+                                    .child(s.reveal),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("info-path-card")
+                            .w_full()
+                            .mt(px(4.0))
                             .p(px(8.0))
                             .rounded(px(6.0))
                             .bg(theme.surface)
-                            .child(meta.full_path.clone()),
+                            .border_1()
+                            .border_color(theme.border)
+                            .hover(move |st| st.bg(theme.surface_hover))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_current_path(cx)))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_xs()
+                                    .text_color(theme.text_muted)
+                                    .overflow_hidden()
+                                    .child(wrappable_path(&meta.folder_path)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .overflow_hidden()
+                                    .child(wrappable_path(&meta.file_name)),
+                            ),
                     )
                     .child(
                         div()
