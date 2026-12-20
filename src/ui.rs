@@ -18,6 +18,11 @@ pub fn render_viewer(
     window: &mut Window,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
+    if viewer.needs_window_fit {
+        viewer.needs_window_fit = false;
+        viewer.apply_window_fit(window);
+    }
+
     let theme = viewer.theme();
     let s = viewer.s();
     let vp = window.viewport_size();
@@ -104,6 +109,10 @@ pub fn render_viewer(
         // 5. Shortcuts & System Integration Overlay
         .when(viewer.show_help, |el| {
             el.child(render_help_overlay(viewer, theme, s, cx))
+        })
+        // 6. Delete Confirmation Modal
+        .when(viewer.pending_delete_confirm, |el| {
+            el.child(render_delete_confirm_overlay(viewer, theme, s, cx))
         })
 }
 
@@ -297,7 +306,14 @@ fn render_toolbar(
                     .on_click(cx.listener(|this, _, _, cx| this.set_fit_to_window(cx))),
                 )
                 .child(
-                    icon_btn("btn-winfit", "icons/window_fit.svg", false, false, theme).on_click(
+                    icon_btn(
+                        "btn-winfit",
+                        "icons/window_fit.svg",
+                        viewer.window_fit_mode,
+                        false,
+                        theme,
+                    )
+                    .on_click(
                         cx.listener(|this, _, window, cx| this.fit_window_to_image(window, cx)),
                     ),
                 )
@@ -390,9 +406,8 @@ fn render_toolbar(
                         .on_click(cx.listener(|this, _, _, cx| this.reveal_current(cx))),
                 )
                 .child(
-                    icon_btn("btn-trash", "icons/trash.svg", false, true, theme).on_click(
-                        cx.listener(|this, _, window, cx| this.trash_current(window, cx)),
-                    ),
+                    icon_btn("btn-trash", "icons/trash.svg", false, true, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.request_trash_current(cx))),
                 )
                 .child(toolbar_divider(theme))
                 .child(
@@ -401,7 +416,7 @@ fn render_toolbar(
                 )
                 .child(
                     icon_btn("btn-theme", "icons/sun_moon.svg", false, false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
                 )
                 .child(
                     icon_btn("btn-help", "icons/help.svg", viewer.show_help, false, theme)
@@ -1443,6 +1458,9 @@ fn render_status_bar(
                             .child(format!("{}°", viewer.transform.rotation)),
                     )
                 })
+                .when(viewer.window_fit_mode, |el| {
+                    el.child(div().text_color(theme.accent).child(s.badge_win_fit))
+                })
                 .when(viewer.always_on_top, |el| {
                     el.child(div().text_color(theme.accent).child(s.badge_pinned))
                 })
@@ -1575,6 +1593,112 @@ fn render_help_overlay(
                                     this.unregister_windows_menu(cx)
                                 }))
                                 .child(s.unregister_win_menu),
+                        ),
+                ),
+        )
+}
+
+fn render_delete_confirm_overlay(
+    viewer: &ImageViewer,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    let file_name = viewer
+        .current
+        .as_ref()
+        .map(|c| c.file_meta.file_name.clone())
+        .or_else(|| {
+            viewer
+                .library
+                .current_path()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .map(|n| n.to_string())
+        })
+        .unwrap_or_default();
+
+    div()
+        .id("delete-confirm-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(theme.overlay_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(cx.listener(|this, _, _, cx| this.cancel_trash(cx)))
+        .child(
+            div()
+                .w(px(400.0))
+                .p(px(22.0))
+                .rounded(px(12.0))
+                .bg(theme.panel_bg)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.danger)
+                        .child(s.delete_confirm_title),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text)
+                        .child(s.delete_confirm_desc),
+                )
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface)
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .child(file_name),
+                )
+                .child(
+                    div()
+                        .mt(px(4.0))
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("delete-cancel-btn")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .bg(theme.surface)
+                                .hover(move |st| st.bg(theme.surface_hover))
+                                .text_xs()
+                                .text_color(theme.text)
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_trash(cx)))
+                                .child(s.delete_confirm_cancel),
+                        )
+                        .child(
+                            div()
+                                .id("delete-ok-btn")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .bg(theme.danger)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(gpui::white())
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_trash_current(window, cx)
+                                }))
+                                .child(s.delete_confirm_ok),
                         ),
                 ),
         )

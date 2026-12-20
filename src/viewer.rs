@@ -180,7 +180,10 @@ pub struct ImageViewer {
     pub show_gallery: bool,
     pub show_info: bool,
     pub show_help: bool,
+    pub pending_delete_confirm: bool,
     pub frameless_mode: bool,
+    pub window_fit_mode: bool,
+    pub needs_window_fit: bool,
     pub always_on_top: bool,
 
     // Slideshow
@@ -207,6 +210,7 @@ impl ImageViewer {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
+        win_ext::set_window_dark_mode(window, config.theme == ThemeMode::Dark);
         if config.always_on_top {
             win_ext::set_always_on_top(window, true);
         }
@@ -248,7 +252,10 @@ impl ImageViewer {
             color_picker_mode: false,
             picked_color: None,
             show_help: false,
+            pending_delete_confirm: false,
             frameless_mode: false,
+            window_fit_mode: false,
+            needs_window_fit: false,
             slideshow_active: false,
             _slideshow_task: None,
             toast_message: None,
@@ -538,6 +545,9 @@ impl ImageViewer {
             self.current = Some(self.build_loaded_display(path, decoded, file_meta));
             self.loading_path = None;
             self.recompute_fit_zoom();
+            if self.window_fit_mode || self.frameless_mode {
+                self.needs_window_fit = true;
+            }
             self.schedule_prefetch(cx);
             self.schedule_visible_thumbnails(cx);
             cx.notify();
@@ -575,6 +585,9 @@ impl ImageViewer {
                         ));
                         viewer.error_message = None;
                         viewer.recompute_fit_zoom();
+                        if viewer.window_fit_mode || viewer.frameless_mode {
+                            viewer.needs_window_fit = true;
+                        }
                         viewer.schedule_prefetch(cx);
                         viewer.schedule_visible_thumbnails(cx);
                     }
@@ -957,14 +970,18 @@ impl ImageViewer {
         cx.notify();
     }
 
-    /// F9: Fit window dimensions tightly to match the current image's displayed size.
-    pub fn fit_window_to_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Perform the actual Win32 window resize to fit the currently loaded image.
+    pub fn apply_window_fit(&mut self, window: &Window) {
         let Some(current) = &self.current else {
             return;
         };
-        let zoom = self.effective_zoom(self.last_canvas_size);
-        let img_w = (current.display_width as f32) * zoom;
-        let img_h = (current.display_height as f32) * zoom;
+        let scale_for_fit = match self.zoom_mode {
+            ZoomMode::ActualSize => 1.0,
+            ZoomMode::Custom => self.zoom_scale,
+            ZoomMode::FitToWindow => 1.0,
+        };
+        let img_w = (current.display_width as f32) * scale_for_fit;
+        let img_h = (current.display_height as f32) * scale_for_fit;
 
         let toolbar_h = if self.show_toolbar && !self.frameless_mode {
             44.0
@@ -988,23 +1005,63 @@ impl ImageViewer {
         let target_h = img_h + toolbar_h + gallery_h + status_h + pad;
 
         self.pan_offset = Point::default();
-        win_ext::fit_window_to_client_size(window, target_w, target_h);
-        let msg = self.s().toast_window_fit;
-        self.show_toast(msg, cx);
+        win_ext::fit_window_to_client_size(window, target_w, target_h, self.frameless_mode);
+    }
+
+    /// F9: Toggle Window Fit mode (auto-fits window to image now & on image switch).
+    pub fn fit_window_to_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_fit_mode = !self.window_fit_mode;
+        if self.window_fit_mode {
+            self.zoom_mode = ZoomMode::FitToWindow;
+            self.apply_window_fit(window);
+            let msg = self.s().toast_window_fit;
+            self.show_toast(msg, cx);
+        } else {
+            let msg = self.s().toast_window_fit_off;
+            self.show_toast(msg, cx);
+        }
         cx.notify();
     }
 
-    // --- Window Mode: Frameless (F11), Fullscreen (Alt+Enter), Always-on-Top ---
+    // --- Window Mode: Frameless (F11), Frameless+WindowFit (F10), Fullscreen (Alt+Enter), Always-on-Top ---
 
     pub fn toggle_frameless(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.frameless_mode = !self.frameless_mode;
         win_ext::set_frameless_mode(window, self.frameless_mode);
+        if self.frameless_mode {
+            self.window_fit_mode = true;
+            self.zoom_mode = ZoomMode::FitToWindow;
+            self.apply_window_fit(window);
+        } else {
+            // Re-apply theme dark mode to restored titlebar
+            win_ext::set_window_dark_mode(window, self.theme_mode == ThemeMode::Dark);
+        }
         let msg = if self.frameless_mode {
             self.s().toast_frameless_on
         } else {
             self.s().toast_frameless_off
         };
         self.show_toast(msg, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.frameless_mode && self.window_fit_mode {
+            self.frameless_mode = false;
+            self.window_fit_mode = false;
+            win_ext::set_frameless_mode(window, false);
+            win_ext::set_window_dark_mode(window, self.theme_mode == ThemeMode::Dark);
+            let msg = self.s().toast_frameless_off;
+            self.show_toast(msg, cx);
+        } else {
+            self.frameless_mode = true;
+            self.window_fit_mode = true;
+            self.zoom_mode = ZoomMode::FitToWindow;
+            win_ext::set_frameless_mode(window, true);
+            self.apply_window_fit(window);
+            let msg = self.s().toast_frameless_fit_on;
+            self.show_toast(msg, cx);
+        }
         cx.notify();
     }
 
@@ -1023,7 +1080,21 @@ impl ImageViewer {
 
     // --- File & System Integration Actions ---
 
-    pub fn trash_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn request_trash_current(&mut self, cx: &mut Context<Self>) {
+        if self.library.current_path().is_none() {
+            return;
+        }
+        self.pending_delete_confirm = true;
+        cx.notify();
+    }
+
+    pub fn cancel_trash(&mut self, cx: &mut Context<Self>) {
+        self.pending_delete_confirm = false;
+        cx.notify();
+    }
+
+    pub fn confirm_trash_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_delete_confirm = false;
         let Some(old_path) = self.library.current_path().cloned() else {
             return;
         };
@@ -1147,9 +1218,10 @@ impl ImageViewer {
         cx.notify();
     }
 
-    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_mode = self.theme_mode.toggle();
-        self.persist_config(None);
+        win_ext::set_window_dark_mode(window, self.theme_mode == ThemeMode::Dark);
+        self.persist_config(Some(window));
         let label = match self.theme_mode {
             ThemeMode::Dark => self.s().theme_dark,
             ThemeMode::Light => self.s().theme_light,
@@ -1183,6 +1255,16 @@ impl ImageViewer {
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         let shift = event.keystroke.modifiers.shift;
         let alt = event.keystroke.modifiers.alt;
+
+        // Handle Delete confirmation modal keys first
+        if self.pending_delete_confirm {
+            match key {
+                "enter" => self.confirm_trash_current(window, cx),
+                "escape" => self.cancel_trash(cx),
+                _ => {}
+            }
+            return;
+        }
 
         match (ctrl, shift, alt, key) {
             (true, false, false, "o") => self.open_file_dialog(window, cx),
@@ -1232,12 +1314,13 @@ impl ImageViewer {
             (false, _, false, "b") => self.toggle_checkerboard(cx),
             (false, _, false, "g") => self.toggle_gallery(cx),
             (false, _, false, "i") => self.toggle_info(cx),
-            (false, _, false, "t") => self.toggle_theme(cx),
+            (false, _, false, "t") => self.toggle_theme(window, cx),
             (false, _, false, "s") | (false, _, false, "f12") => self.toggle_slideshow(window, cx),
             (false, _, false, "f5") => self.reload_current(window, cx),
             (false, _, false, "f9") => self.fit_window_to_image(window, cx),
+            (false, _, false, "f10") => self.toggle_frameless_fit(window, cx),
             (false, _, false, "f11") => self.toggle_frameless(window, cx),
-            (false, _, false, "delete") => self.trash_current(window, cx),
+            (false, _, false, "delete") => self.request_trash_current(cx),
             (false, _, false, "f1") | (false, _, false, "?") => self.toggle_help(cx),
             (false, _, false, "escape") => {
                 if self.show_help {
@@ -1315,6 +1398,12 @@ impl ImageViewer {
                 ZoomMode::FitToWindow => self.set_actual_size(cx),
                 _ => self.set_fit_to_window(cx),
             }
+            return;
+        }
+
+        // In frameless mode at Fit zoom, dragging moves the borderless window smoothly on the desktop
+        if self.frameless_mode && self.zoom_mode == ZoomMode::FitToWindow {
+            win_ext::start_window_drag(window);
             return;
         }
 

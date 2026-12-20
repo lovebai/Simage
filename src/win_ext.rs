@@ -14,15 +14,18 @@ mod imp {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
     use std::process::Command;
-    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+    use windows_core::BOOL;
+    use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetWindowLongPtrW, SetWindowPos, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
-        WS_THICKFRAME,
+        GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
+        HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SendMessageW, SetWindowLongPtrW, SetWindowPos, WM_NCLBUTTONDOWN, WS_CAPTION,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
 
     fn hwnd_from_window(window: &Window) -> Option<HWND> {
@@ -33,6 +36,46 @@ mod imp {
                 Some(HWND(raw))
             }
             _ => None,
+        }
+    }
+
+    pub fn set_window_dark_mode(window: &Window, dark: bool) {
+        let Some(hwnd) = hwnd_from_window(window) else {
+            return;
+        };
+        let value = BOOL::from(dark);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&raw const value).cast(),
+                std::mem::size_of::<BOOL>() as u32,
+            );
+            // Force non-client frame repaint so titlebar updates immediately
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+
+    pub fn start_window_drag(window: &Window) {
+        let Some(hwnd) = hwnd_from_window(window) else {
+            return;
+        };
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = SendMessageW(
+                hwnd,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
         }
     }
 
@@ -87,12 +130,11 @@ mod imp {
         }
     }
 
-    /// Resize the window to tightly fit `desired_client_w x desired_client_h` (logical px),
-    /// clamped cleanly inside the current monitor's work area and centered around its current center.
     pub fn fit_window_to_client_size(
         window: &Window,
         desired_client_w: f32,
         desired_client_h: f32,
+        frameless: bool,
     ) {
         let Some(hwnd) = hwnd_from_window(window) else {
             return;
@@ -110,8 +152,14 @@ mod imp {
                 return;
             }
 
-            let nc_w = (win_rect.right - win_rect.left) - (cli_rect.right - cli_rect.left);
-            let nc_h = (win_rect.bottom - win_rect.top) - (cli_rect.bottom - cli_rect.top);
+            let (nc_w, nc_h) = if frameless {
+                (0, 0)
+            } else {
+                (
+                    (win_rect.right - win_rect.left) - (cli_rect.right - cli_rect.left),
+                    (win_rect.bottom - win_rect.top) - (cli_rect.bottom - cli_rect.top),
+                )
+            };
 
             let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO {
@@ -131,13 +179,32 @@ mod imp {
 
             let max_w = ((work.right - work.left) as f32 * 0.94) as i32;
             let max_h = ((work.bottom - work.top) as f32 * 0.94) as i32;
-            let min_w = (420.0 * scale) as i32;
-            let min_h = (300.0 * scale) as i32;
+            let min_w = if frameless {
+                (160.0 * scale) as i32
+            } else {
+                (420.0 * scale) as i32
+            };
+            let min_h = if frameless {
+                (120.0 * scale) as i32
+            } else {
+                (300.0 * scale) as i32
+            };
 
-            let new_w = (target_client_w + nc_w).clamp(min_w, max_w);
-            let new_h = (target_client_h + nc_h).clamp(min_h, max_h);
+            // Preserve image aspect ratio when clamped to screen bounds in frameless/fit mode
+            let mut fit_client_w = target_client_w;
+            let mut fit_client_h = target_client_h;
+            let avail_w = (max_w - nc_w).max(min_w);
+            let avail_h = (max_h - nc_h).max(min_h);
+            if fit_client_w > avail_w || fit_client_h > avail_h {
+                let ratio = (avail_w as f32 / fit_client_w.max(1) as f32)
+                    .min(avail_h as f32 / fit_client_h.max(1) as f32);
+                fit_client_w = ((fit_client_w as f32) * ratio).round() as i32;
+                fit_client_h = ((fit_client_h as f32) * ratio).round() as i32;
+            }
 
-            // Keep centered on current window center, clamped inside work area
+            let new_w = (fit_client_w + nc_w).clamp(min_w, max_w);
+            let new_h = (fit_client_h + nc_h).clamp(min_h, max_h);
+
             let cur_cx = (win_rect.left + win_rect.right) / 2;
             let cur_cy = (win_rect.top + win_rect.bottom) / 2;
             let mut new_x = cur_cx - new_w / 2;
@@ -152,7 +219,7 @@ mod imp {
                 new_y,
                 new_w,
                 new_h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
     }
@@ -299,15 +366,25 @@ mod imp {
 mod imp {
     use anyhow::Result;
     use gpui::Window;
+    pub fn set_window_dark_mode(_window: &Window, _dark: bool) {}
+    pub fn start_window_drag(_window: &Window) {}
     pub fn set_always_on_top(_window: &Window, _topmost: bool) {}
     pub fn set_frameless_mode(_window: &Window, _frameless: bool) {}
-    pub fn fit_window_to_client_size(_window: &Window, _w: f32, _h: f32) {}
+    pub fn fit_window_to_client_size(_window: &Window, _w: f32, _h: f32, _frameless: bool) {}
     pub fn register_windows_integration() -> Result<()> {
         Ok(())
     }
     pub fn unregister_windows_integration() -> Result<()> {
         Ok(())
     }
+}
+
+pub fn set_window_dark_mode(window: &Window, dark: bool) {
+    imp::set_window_dark_mode(window, dark);
+}
+
+pub fn start_window_drag(window: &Window) {
+    imp::start_window_drag(window);
 }
 
 pub fn set_always_on_top(window: &Window, topmost: bool) {
@@ -318,8 +395,13 @@ pub fn set_frameless_mode(window: &Window, frameless: bool) {
     imp::set_frameless_mode(window, frameless);
 }
 
-pub fn fit_window_to_client_size(window: &Window, desired_client_w: f32, desired_client_h: f32) {
-    imp::fit_window_to_client_size(window, desired_client_w, desired_client_h);
+pub fn fit_window_to_client_size(
+    window: &Window,
+    desired_client_w: f32,
+    desired_client_h: f32,
+    frameless: bool,
+) {
+    imp::fit_window_to_client_size(window, desired_client_w, desired_client_h, frameless);
 }
 
 pub fn register_windows_integration() -> Result<()> {
