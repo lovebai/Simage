@@ -2,5 +2,6 @@
 Cargo.lock
 *.pdb
 *.log
+tools/*.exe
 .DS_Store
 Thumbs.db

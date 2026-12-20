@@ -1,0 +1,5 @@
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-self-contained=yes"]
+
+[env]
+GPUI_FXC_PATH = { value = "tools/fxc_shim.exe", relative = true }

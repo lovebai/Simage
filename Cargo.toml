@@ -6,6 +6,7 @@ description = "A fast, modern image viewer inspired by ImageGlass, built with Ru
 
 [dependencies]
 gpui = "0.3.0"
+gpui_platform = "0.3.0"
 image = { version = "0.25", default-features = false, features = [
     "png",
     "jpeg",
