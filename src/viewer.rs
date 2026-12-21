@@ -191,6 +191,7 @@ pub struct ImageViewer {
     pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
     pub window_fit_mode: bool,
+    pub pre_frameless_window_fit: bool,
     pub needs_window_fit: bool,
     pub always_on_top: bool,
 
@@ -267,6 +268,7 @@ impl ImageViewer {
             context_menu_pos: None,
             frameless_mode: false,
             window_fit_mode: false,
+            pre_frameless_window_fit: false,
             needs_window_fit: false,
             slideshow_active: false,
             _slideshow_task: None,
@@ -1185,13 +1187,19 @@ impl ImageViewer {
 
     // --- Window Mode: Frameless (F11), Frameless+WindowFit (F10), Fullscreen (Alt+Enter), Always-on-Top ---
 
-    pub fn toggle_frameless(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.frameless_mode = !self.frameless_mode;
-        let frameless = self.frameless_mode;
+    fn apply_frameless_state(
+        &mut self,
+        enable: bool,
+        enable_window_fit: bool,
+        toast_msg: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.frameless_mode = enable;
+        self.window_fit_mode = enable_window_fit;
         let is_dark = self.theme_mode == ThemeMode::Dark;
         let raw_hwnd = win_ext::raw_hwnd_from_window(window);
-        if frameless {
-            self.window_fit_mode = true;
+        if enable {
             self.zoom_mode = ZoomMode::FitToWindow;
             self.pan_offset = Point::default();
         }
@@ -1200,12 +1208,12 @@ impl ImageViewer {
                 .timer(Duration::from_millis(10))
                 .await;
             if let Some(hwnd) = raw_hwnd {
-                win_ext::set_hwnd_frameless(hwnd, frameless);
-                if !frameless {
+                win_ext::set_hwnd_frameless(hwnd, enable);
+                if !enable {
                     win_ext::set_hwnd_dark_mode(hwnd, is_dark);
                 }
             }
-            if frameless {
+            if enable {
                 let _ = this.update_in(cx, |viewer, window, cx| {
                     viewer.schedule_window_fit(window, cx);
                 });
@@ -1220,60 +1228,35 @@ impl ImageViewer {
         })
         .detach();
 
-        let msg = if self.frameless_mode {
-            self.s().toast_frameless_on
-        } else {
-            self.s().toast_frameless_off
-        };
-        self.show_toast(msg, cx);
+        self.show_toast(toast_msg, cx);
         cx.notify();
     }
 
-    pub fn toggle_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw_hwnd = win_ext::raw_hwnd_from_window(window);
-        if self.frameless_mode && self.window_fit_mode {
-            self.frameless_mode = false;
-            self.window_fit_mode = false;
-            let is_dark = self.theme_mode == ThemeMode::Dark;
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
-                if let Some(hwnd) = raw_hwnd {
-                    win_ext::set_hwnd_frameless(hwnd, false);
-                    win_ext::set_hwnd_dark_mode(hwnd, is_dark);
-                }
-                let _ = this.update_in(cx, |viewer, window, cx| {
-                    viewer.pan_offset = Point::default();
-                    viewer.recompute_fit_zoom();
-                    window.refresh();
-                    cx.notify();
-                });
-            })
-            .detach();
-            let msg = self.s().toast_frameless_off;
-            self.show_toast(msg, cx);
+    pub fn toggle_frameless(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.frameless_mode {
+            self.pre_frameless_window_fit = self.window_fit_mode;
+            let msg = self.s().toast_frameless_on;
+            self.apply_frameless_state(true, true, msg, window, cx);
         } else {
-            self.frameless_mode = true;
-            self.window_fit_mode = true;
-            self.zoom_mode = ZoomMode::FitToWindow;
-            self.pan_offset = Point::default();
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
-                if let Some(hwnd) = raw_hwnd {
-                    win_ext::set_hwnd_frameless(hwnd, true);
-                }
-                let _ = this.update_in(cx, |viewer, window, cx| {
-                    viewer.schedule_window_fit(window, cx);
-                });
-            })
-            .detach();
-            let msg = self.s().toast_frameless_fit_on;
-            self.show_toast(msg, cx);
+            let restore_fit = self.pre_frameless_window_fit;
+            self.pre_frameless_window_fit = false;
+            let msg = self.s().toast_frameless_off;
+            self.apply_frameless_state(false, restore_fit, msg, window, cx);
         }
-        cx.notify();
+    }
+
+    pub fn toggle_frameless_fit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.frameless_mode && self.window_fit_mode {
+            self.pre_frameless_window_fit = false;
+            let msg = self.s().toast_frameless_off;
+            self.apply_frameless_state(false, false, msg, window, cx);
+        } else {
+            if !self.frameless_mode {
+                self.pre_frameless_window_fit = self.window_fit_mode;
+            }
+            let msg = self.s().toast_frameless_fit_on;
+            self.apply_frameless_state(true, true, msg, window, cx);
+        }
     }
 
     pub fn toggle_always_on_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
