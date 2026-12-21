@@ -8,6 +8,7 @@
   <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/github/v/release/lovebai/Simage?style=flat-square&color=2563eb" alt="GitHub Release" /></a>
   <a href="https://github.com/lovebai/Simage/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/lovebai/Simage/release.yml?style=flat-square" alt="Build Status" /></a>
   <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" /></a>
 </p>
 
 基于 **Rust + GPUI 0.3** 构建的高性能 GPU 加速看图软件，支持多格式解码、中英双语、窗口自适应、真无边框模式、裁剪导出、EXIF 拍摄信息与实时取色，开箱即用。
@@ -15,26 +16,36 @@
 
 ---
 
-## 核心特性 (v0.2.0)
+## 核心特性 (v0.2.2)
 
 ### 图像解码与性能
 - **全格式支持**：
   - 常规与动图：PNG、JPEG、GIF（动态帧播放）、WebP、BMP、ICO、TIFF、TGA、QOI、PNM、HDR、EXR、Farbfeld（支持 EXIF 自动旋转）
-  - 矢量图：**SVG / SVGZ**（基于 `usvg` + `resvg` 高清光栅化）
+  - 矢量图：**SVG / SVGZ**（基于 `usvg` + `resvg` 高清光栅化，字体库全局缓存）
   - 新一代格式：**AVIF / HEIC / HEIF / JXR**（优先调用 Windows 原生 WIC 解码器，兼容 `magick` / `ffmpeg` 回退）
   - 相机 RAW：**DNG、CR2、CR3、NEF、ARW、ORF、RW2、PEF、RAF、SRW** 等（纯 Rust `rawloader` + WIC 协同）
 - **低内存与极速切图**：
-  - 异步后台解码 + 相邻图片预加载 + 资源管理器风格自然排序
+  - 异步后台解码 + 相邻图片并行预加载 + 资源管理器风格自然排序
+  - 缩略图优先读取 Windows Shell 系统缓存（`IShellItemImageFactory`），配合 4 路并行由近及远加载，秒开底部缩略图
   - 单份 BGRA 像素缓冲（零冗余拷贝、零拷贝取色）
-  - 3 槽主图 LRU + 48 槽缩略图 LRU，淘汰时主动调用 `cx.drop_image` 释放 GPU 纹理
+  - 按字节预算管理的 6 槽 / 256 MB 主图 LRU + 64 槽缩略图 LRU，淘汰时主动调用 `cx.drop_image` 释放 GPU 纹理
 
 ### 视口、窗口与交互
 - **以鼠标为中心缩放与平移**：滚轮以鼠标所在像素为锚点缩放、左键拖拽平移、双击切换自适应 ↔ 100%、**缩放锁定（`L`）**
-- **画布右键上下文菜单**：支持在画布任意位置右键呼出快捷菜单（复制图片、复制路径、另存为、适配/100%/窗体适配、旋转、裁剪、取色、无边框、置顶、排序、定位、删除），在无边框模式下同样顺手
+- **画布右键上下文菜单**：支持在画布任意位置右键呼出快捷菜单（复制图片、复制路径、另存为、设为桌面壁纸、适配/100%/窗体适配、旋转、裁剪、取色、无边框、置顶、排序、设置、定位、删除），在无边框模式下同样顺手
 - **文件夹排序切换**：支持按 **文件名 / 修改时间 / 文件大小** 及 **升序 / 降序** 切换并自动持久化
 - **窗口自适应（`F9`）**：窗口自动缩放并居中贴合当前图片比例，开启后切图自动重新适配
 - **自适应无边框模式（`F11` / `F10`）**：移除系统标题栏与边框并隐藏全部控件，按图片比例贴合窗口；支持左键按住图片直接拖动窗口，切图自动适配尺寸，`Esc` / `F11` 退出（`Alt+Enter` 切换系统全屏）
 - **窗口置顶（`Ctrl+Shift+T`）**：支持置顶固定在所有窗口之上
+- **设为桌面壁纸（`Ctrl+Shift+W`）**：一键将当前图片（支持全格式及旋转/裁剪后结果）设为 Windows 桌面壁纸
+
+### 独立设置窗口与系统集成
+- **独立设置窗口（`Ctrl+,`）**：
+  - **基础设置**：实时切换中英双语、深浅主题（双窗口同步 DWM 标题栏）、顶部工具栏/底部画廊/棋盘格/置顶/缩放锁定开关及幻灯片切换间隔
+  - **文件关联与右键菜单（独立管理）**：支持按图片格式自由勾选并单独应用/移除文件关联、快速打开 Windows「默认应用」设置；支持独立注册/移除 Windows 资源管理器右键菜单（`Open with Simage`），无需管理员权限（同样支持命令行 `simage.exe --register` / `--unregister`）
+  - **快捷键帮助**：完整快捷键一览（按 `?` 或 `F1` 可直达此页）
+  - **关于与更新**：内置 GitHub Releases 在线检查更新与开源项目地址快捷访问/复制
+- **内嵌多分辨率图标**：Windows 软件图标（`16px ~ 256px`），任务栏、标题栏与 `.exe` 文件图标一致
 
 ### 编辑、取色、EXIF 与界面体验
 - **复制图片到剪贴板（`Ctrl+C`）**：直接将当前（含旋转/裁剪后的）位图写入 Windows 剪贴板，可直接粘贴至微信、QQ、飞书、文档与绘图软件
@@ -44,11 +55,7 @@
 - **矢量图标与悬停提示**：全套内嵌 SVG 矢量工具栏图标，鼠标悬停显示中/英双语功能名称与快捷键提示
 - **安全删除提示**：按 `Delete` 或点击删除按钮弹出二次确认弹窗，确认后移至系统回收站
 - **中英双语 & 深浅主题**：一键切换简体中文 / English（`中 / EN`）与深浅主题（`T`），Windows 原生标题栏通过 DWM 同步明暗模式
-- **配置持久化**：自动保存偏好设置与窗口尺寸至 `%APPDATA%\Simage\config.json`
-
-### Windows 系统集成与打包
-- 内置一键注册/移除 **Windows 资源管理器右键菜单（Open with Simage）与图片文件关联**（帮助面板 `?` 内操作或命令行 `simage.exe --register` / `--unregister`，无需管理员权限）
-- 内嵌多分辨率 Windows 软件图标（`16px ~ 256px`），任务栏、标题栏与 `.exe` 文件图标一致
+- **配置持久化**：自动保存偏好设置、自定义关联格式与窗口尺寸至 `%APPDATA%\Simage\config.json`
 
 ---
 
@@ -75,7 +82,8 @@
 | `B` / `G` / `I` | 透明棋盘格 / 底部缩略图画廊 / 右侧属性面板 |
 | `T` / `S` 或 `F12` | 切换深浅主题 / 幻灯片自动播放 |
 | `Delete` / `Ctrl+E` / `F5` | 移至回收站（带确认）/ 资源管理器定位 / 刷新 |
-| `Ctrl+Shift+C` / `?` 或 `F1` | 复制完整路径 / 打开快捷键与系统集成面板 |
+| `Ctrl+,` | 打开独立设置窗口 |
+| `?` 或 `F1` | 打开设置窗口并跳转至快捷键帮助页 |
 
 ---
 
@@ -103,7 +111,7 @@ simage --register
 cargo +stable-x86_64-pc-windows-gnu build
 .\target\debug\simage.exe
 
-# 一键编译 Release 正式版并打包便携 ZIP (输出至 dist/Simage-v0.2.0-win64.zip)
+# 一键编译 Release 正式版并打包便携 ZIP (输出至 dist/Simage-v0.2.2-win64.zip)
 .\packaging\build_release.ps1
 
 # 单独注册 / 移除 Windows 右键菜单与文件关联
@@ -116,8 +124,14 @@ cargo +stable-x86_64-pc-windows-gnu build
 推送版本标签即可自动触发 [.github/workflows/release.yml](.github/workflows/release.yml) 在 `windows-latest` 上编译 Release 便携 ZIP、Inno Setup 安装包与 `SHA256SUMS.txt` 并发布到 GitHub Releases：
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.2
+git push origin v0.2.2
 ```
 
 > 本地未安装完整 Windows SDK 时，项目已通过 [.cargo/config.toml](.cargo/config.toml) 与 [tools/fxc_shim.rs](tools/fxc_shim.rs) 自动调用系统内置 `d3dcompiler_47.dll` 编译 GPUI D3D11 着色器。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，你可以自由使用、修改与分发。
