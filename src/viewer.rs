@@ -205,9 +205,11 @@ pub struct ImageViewer {
     pub toast_generation: u64,
 
     // Active background tasks
+    pub transform_generation: u64,
     pub _load_task: Option<Task<()>>,
     pub _prefetch_task: Option<Task<()>>,
     pub _thumb_task: Option<Task<()>>,
+    pub _transform_task: Option<Task<()>>,
 }
 
 impl ImageViewer {
@@ -274,9 +276,11 @@ impl ImageViewer {
             _slideshow_task: None,
             toast_message: None,
             toast_generation: 0,
+            transform_generation: 0,
             _load_task: None,
             _prefetch_task: None,
             _thumb_task: None,
+            _transform_task: None,
         };
 
         let viewer_weak = cx.entity().downgrade();
@@ -576,6 +580,7 @@ impl ImageViewer {
     ) {
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
+        self._transform_task = None;
         self.error_message = None;
         self.transform.reset();
         self.pan_offset = Point::default();
@@ -840,21 +845,71 @@ impl ImageViewer {
     // --- Transforms & Crop ---
 
     fn apply_current_transform(&mut self, cx: &mut Context<Self>) {
-        if let Some(current) = &mut self.current {
-            let old_img = current.render_image.clone();
-            let base_id = current.decoded.render_image.id;
-            let (render_image, w, h) = current.decoded.with_transform(self.transform);
-            current.render_image = render_image;
-            current.display_width = w;
-            current.display_height = h;
-            if old_img.id != base_id {
-                cx.drop_image(old_img, None);
+        self.transform_generation = self.transform_generation.wrapping_add(1);
+        let transform_gen = self.transform_generation;
+        let load_gen = self.load_generation;
+        let transform = self.transform;
+
+        let Some(current) = &self.current else {
+            return;
+        };
+        let total_pixels = (current.decoded.info.width as usize)
+            .saturating_mul(current.decoded.info.height as usize)
+            .saturating_mul(current.decoded.info.frame_count.max(1));
+
+        // Fast path for small single-frame images or identity transform
+        if transform.is_identity()
+            || (current.decoded.info.frame_count <= 1 && total_pixels <= 4_000_000)
+        {
+            self._transform_task = None;
+            if let Some(current) = &mut self.current {
+                let old_img = current.render_image.clone();
+                let base_id = current.decoded.render_image.id;
+                let (render_image, w, h) = current.decoded.with_transform(transform);
+                current.render_image = render_image;
+                current.display_width = w;
+                current.display_height = h;
+                if old_img.id != base_id {
+                    cx.drop_image(old_img, None);
+                }
             }
+            self.pan_offset = Point::default();
+            self.crop_selection = None;
+            self.recompute_fit_zoom();
+            cx.notify();
+            return;
         }
+
+        // Background path for large or animated images so UI stays responsive
+        let decoded = current.decoded.clone();
         self.pan_offset = Point::default();
         self.crop_selection = None;
-        self.recompute_fit_zoom();
-        cx.notify();
+        self._transform_task = Some(cx.spawn(async move |this, cx| {
+            let (render_image, w, h) = cx
+                .background_executor()
+                .spawn(async move { decoded.with_transform(transform) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.transform_generation != transform_gen
+                    || viewer.load_generation != load_gen
+                {
+                    cx.drop_image(render_image, None);
+                    return;
+                }
+                if let Some(current) = &mut viewer.current {
+                    let old_img = current.render_image.clone();
+                    let base_id = current.decoded.render_image.id;
+                    current.render_image = render_image;
+                    current.display_width = w;
+                    current.display_height = h;
+                    if old_img.id != base_id {
+                        cx.drop_image(old_img, None);
+                    }
+                }
+                viewer.recompute_fit_zoom();
+                cx.notify();
+            });
+        }));
     }
 
     pub fn rotate_right(&mut self, cx: &mut Context<Self>) {

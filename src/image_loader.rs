@@ -98,20 +98,24 @@ pub struct DecodedImage {
     pub render_image: Arc<RenderImage>,
 }
 
-/// Extract an RGBA8 copy of frame `frame_index` from a BGRA `RenderImage` on demand.
-fn render_image_frame_to_rgba(render_image: &RenderImage, frame_index: usize) -> Option<RgbaImage> {
+/// Extract a raw BGRA8 copy of frame `frame_index` from a `RenderImage` (no channel swap).
+fn render_image_frame_to_bgra(render_image: &RenderImage, frame_index: usize) -> Option<RgbaImage> {
     let bytes = render_image.as_bytes(frame_index)?;
     let sz = render_image.size(frame_index);
     let w = sz.width.0.max(0) as u32;
     let h = sz.height.0.max(0) as u32;
-    if w == 0 || h == 0 || bytes.len() < (w as usize) * (h as usize) * 4 {
+    let needed = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if w == 0 || h == 0 || bytes.len() < needed {
         return None;
     }
-    let mut rgba_bytes = bytes[..(w as usize) * (h as usize) * 4].to_vec();
-    for px in rgba_bytes.chunks_exact_mut(4) {
-        px.swap(0, 2);
-    }
-    RgbaImage::from_raw(w, h, rgba_bytes)
+    RgbaImage::from_raw(w, h, bytes[..needed].to_vec())
+}
+
+/// Extract an RGBA8 copy of frame `frame_index` from a BGRA `RenderImage` on demand.
+fn render_image_frame_to_rgba(render_image: &RenderImage, frame_index: usize) -> Option<RgbaImage> {
+    let mut img = render_image_frame_to_bgra(render_image, frame_index)?;
+    rgba_to_bgra_in_place(&mut img);
+    Some(img)
 }
 
 /// Sample a single pixel `(x, y)` directly from a BGRA `RenderImage` in O(1) with zero allocation.
@@ -173,10 +177,10 @@ impl DecodedImage {
         if transform.is_identity() {
             return Some(rgba);
         }
-        Some(transform_rgba(&rgba, transform))
+        Some(transform_image_owned(rgba, transform))
     }
 
-    /// Build a transformed `RenderImage` and return `(render_image, display_width, display_height)`.
+    /// Build a transformed `RenderImage` directly in BGRA space (zero channel swaps, zero extra clone).
     pub fn with_transform(&self, transform: ImageTransform) -> (Arc<RenderImage>, u32, u32) {
         if transform.is_identity() {
             return (self.render_image.clone(), self.info.width, self.info.height);
@@ -188,21 +192,20 @@ impl DecodedImage {
         let mut out_h = self.info.height;
 
         for i in 0..count {
-            let Some(rgba) = render_image_frame_to_rgba(&self.render_image, i) else {
+            let Some(bgra) = render_image_frame_to_bgra(&self.render_image, i) else {
                 continue;
             };
             let delay = self.render_image.delay(i);
-            let mut rgba_out = transform_rgba(&rgba, transform);
-            out_w = rgba_out.width();
-            out_h = rgba_out.height();
-            rgba_to_bgra_in_place(&mut rgba_out);
-            frames.push(Frame::from_parts(rgba_out, 0, 0, delay));
+            let bgra_out = transform_image_owned(bgra, transform);
+            out_w = bgra_out.width();
+            out_h = bgra_out.height();
+            frames.push(Frame::from_parts(bgra_out, 0, 0, delay));
         }
 
         (Arc::new(RenderImage::new(frames)), out_w, out_h)
     }
 
-    /// Create a new cropped `DecodedImage` after applying the current transform.
+    /// Create a new cropped `DecodedImage` directly in BGRA space after applying the current transform.
     pub fn cropped(&self, transform: ImageTransform, rect: CropRect) -> Option<Self> {
         let count = self.render_image.frame_count();
         let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(count);
@@ -210,21 +213,20 @@ impl DecodedImage {
         let mut out_h = 0;
 
         for i in 0..count {
-            let rgba = render_image_frame_to_rgba(&self.render_image, i)?;
+            let bgra = render_image_frame_to_bgra(&self.render_image, i)?;
             let delay = self.render_image.delay(i);
             let base = if transform.is_identity() {
-                rgba
+                bgra
             } else {
-                transform_rgba(&rgba, transform)
+                transform_image_owned(bgra, transform)
             };
             let cx = rect.x.min(base.width().saturating_sub(1));
             let cy = rect.y.min(base.height().saturating_sub(1));
             let cw = rect.width.min(base.width().saturating_sub(cx)).max(1);
             let ch = rect.height.min(base.height().saturating_sub(cy)).max(1);
-            let mut cropped = image::imageops::crop_imm(&base, cx, cy, cw, ch).to_image();
+            let cropped = image::imageops::crop_imm(&base, cx, cy, cw, ch).to_image();
             out_w = cropped.width();
             out_h = cropped.height();
-            rgba_to_bgra_in_place(&mut cropped);
             frames.push(Frame::from_parts(cropped, 0, 0, delay));
         }
 
@@ -240,8 +242,9 @@ impl DecodedImage {
     }
 }
 
-fn transform_rgba(rgba: &RgbaImage, transform: ImageTransform) -> RgbaImage {
-    let mut img = DynamicImage::ImageRgba8(rgba.clone());
+/// Geometrically transform an owned 4bpp image buffer (works identically for RGBA8 and BGRA8).
+fn transform_image_owned(pixels: RgbaImage, transform: ImageTransform) -> RgbaImage {
+    let mut img = DynamicImage::ImageRgba8(pixels);
     if transform.flip_h {
         img = img.fliph();
     }
@@ -422,7 +425,11 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
                                 width,
                                 height,
                                 format_name,
-                                color_type: "RGBA8 (Animated)".to_string(),
+                                color_type: if frame_count > 1 {
+                                    "RGBA8 (Animated)".to_string()
+                                } else {
+                                    "RGBA8".to_string()
+                                },
                                 frame_count,
                             },
                             render_image,
