@@ -68,22 +68,21 @@ impl ImageInfo {
     }
 
     pub fn aspect_ratio_str(&self) -> String {
-        if self.width == 0 || self.height == 0 {
-            return "-".to_string();
-        }
-        let g = gcd(self.width, self.height);
-        let rw = self.width / g;
-        let rh = self.height / g;
-        if rw <= 32 && rh <= 32 {
-            format!(
-                "{}:{} ({:.2})",
-                rw,
-                rh,
-                self.width as f64 / self.height as f64
-            )
-        } else {
-            format!("{:.2}:1", self.width as f64 / self.height as f64)
-        }
+        format_aspect_ratio(self.width, self.height)
+    }
+}
+
+pub fn format_aspect_ratio(width: u32, height: u32) -> String {
+    if width == 0 || height == 0 {
+        return "-".to_string();
+    }
+    let g = gcd(width, height);
+    let rw = width / g;
+    let rh = height / g;
+    if rw <= 32 && rh <= 32 {
+        format!("{}:{} ({:.2})", rw, rh, width as f64 / height as f64)
+    } else {
+        format!("{:.2}:1", width as f64 / height as f64)
     }
 }
 

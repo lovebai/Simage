@@ -1831,21 +1831,37 @@ impl ImageViewer {
                 self.window_pos_to_image_pixel(event.position, true),
                 self.current.as_ref(),
             ) {
+                let img_w = current.display_width as f32;
+                let img_h = current.display_height as f32;
                 let mut dx = bx - ax;
                 let mut dy = by - ay;
                 if let Some(aspect) = self.crop_aspect.ratio() {
-                    let abs_w = dx.abs();
-                    let abs_h = dy.abs();
+                    let sign_x = if dx < 0.0 { -1.0 } else { 1.0 };
+                    let sign_y = if dy < 0.0 { -1.0 } else { 1.0 };
+                    let mut abs_w = dx.abs();
+                    let mut abs_h = dy.abs();
                     if abs_w / aspect > abs_h {
-                        dy = (abs_w / aspect).copysign(if dy == 0.0 { 1.0 } else { dy });
+                        abs_h = abs_w / aspect;
                     } else {
-                        dx = (abs_h * aspect).copysign(if dx == 0.0 { 1.0 } else { dx });
+                        abs_w = abs_h * aspect;
                     }
+                    let max_w = if sign_x > 0.0 { img_w - ax } else { ax }.max(0.0);
+                    let max_h = if sign_y > 0.0 { img_h - ay } else { ay }.max(0.0);
+                    if abs_w > max_w {
+                        abs_w = max_w;
+                        abs_h = abs_w / aspect;
+                    }
+                    if abs_h > max_h {
+                        abs_h = max_h;
+                        abs_w = abs_h * aspect;
+                    }
+                    dx = abs_w * sign_x;
+                    dy = abs_h * sign_y;
                 }
-                let x0 = ax.min(ax + dx).clamp(0.0, current.display_width as f32);
-                let y0 = ay.min(ay + dy).clamp(0.0, current.display_height as f32);
-                let x1 = ax.max(ax + dx).clamp(0.0, current.display_width as f32);
-                let y1 = ay.max(ay + dy).clamp(0.0, current.display_height as f32);
+                let x0 = ax.min(ax + dx).clamp(0.0, img_w);
+                let y0 = ay.min(ay + dy).clamp(0.0, img_h);
+                let x1 = ax.max(ax + dx).clamp(0.0, img_w);
+                let y1 = ay.max(ay + dy).clamp(0.0, img_h);
                 let w = (x1 - x0).round() as u32;
                 let h = (y1 - y0).round() as u32;
                 if w >= 2 && h >= 2 {

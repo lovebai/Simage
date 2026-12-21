@@ -1449,7 +1449,14 @@ fn render_info_panel(
                         format!("{:.2} MP", info.megapixels()),
                         theme,
                     ))
-                    .child(info_row(s.info_aspect_ratio, info.aspect_ratio_str(), theme))
+                    .child(info_row(
+                        s.info_aspect_ratio,
+                        crate::image_loader::format_aspect_ratio(
+                            current.display_width,
+                            current.display_height,
+                        ),
+                        theme,
+                    ))
                     .child(info_row(s.info_color, info.color_type.clone(), theme))
                     .child(info_row(s.info_frames, info.frame_count.to_string(), theme))
                     .child(info_row(
