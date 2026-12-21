@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve release tag
         id: meta
@@ -47,6 +49,7 @@ jobs:
           cargo build --release
 
       - name: Package portable ZIP & Inno Setup installer
+        id: pkg
         shell: pwsh
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
@@ -82,6 +85,8 @@ jobs:
             "$hash  $($f.Name)"
           }
           $lines | Out-File -FilePath "$distRoot\SHA256SUMS.txt" -Encoding ascii
+          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          "zip_hash=$zipHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Get-ChildItem -Path $distRoot -File
 
       - name: Publish GitHub Release
@@ -94,3 +99,36 @@ jobs:
             dist/*.zip
             dist/*.exe
             dist/SHA256SUMS.txt
+
+      - name: Update Scoop Bucket manifest
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $zipHash = "${{ steps.pkg.outputs.zip_hash }}"
+          $manifestPath = "bucket\simage.json"
+
+          if (-not (Test-Path $manifestPath)) {
+            Write-Warning "Scoop manifest not found at $manifestPath"
+            exit 0
+          }
+
+          $json = Get-Content -Path $manifestPath -Raw | ConvertFrom-Json
+          $json.version = $ver
+          $json.architecture.'64bit'.url = "https://github.com/lovebai/Simage/releases/download/$tag/Simage-$tag-win64-portable.zip"
+          $json.architecture.'64bit'.hash = $zipHash
+          $json | ConvertTo-Json -Depth 10 | Out-File -FilePath $manifestPath -Encoding utf8NoBOM
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          # Re-apply updated manifest onto latest main
+          $json | ConvertTo-Json -Depth 10 | Out-File -FilePath $manifestPath -Encoding utf8NoBOM
+          git add $manifestPath
+          if (-not (git diff --cached --quiet)) {
+            git commit -m "chore(scoop): update simage manifest to $tag"
+            git push origin main
+          } else {
+            Write-Host "Scoop manifest already up to date."
+          }

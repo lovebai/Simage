@@ -79,6 +79,23 @@
 
 ---
 
+## 安装 (Scoop)
+
+本仓库已内置 Scoop Bucket（[bucket/simage.json](bucket/simage.json)），可通过 Scoop 一键安装与自动更新：
+
+```powershell
+scoop bucket add simage https://github.com/lovebai/Simage
+scoop install simage/simage
+```
+
+安装完成后，如需注册 Windows 右键菜单与图片文件关联，可执行：
+
+```powershell
+simage --register
+```
+
+---
+
 ## 构建与打包
 
 ```powershell
