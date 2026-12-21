@@ -340,8 +340,38 @@ mod imp {
         }
     }
 
-    /// Register per-user HKCU Explorer context menu + file associations for selected extensions (no UAC needed).
-    pub fn register_windows_integration_with_exts(exts: &[String]) -> Result<()> {
+    /// Register per-user HKCU Explorer context menu ("Open with Simage" for images & folders).
+    pub fn register_context_menu() -> Result<()> {
+        let exe = std::env::current_exe()?;
+        let exe_str = exe.to_string_lossy().to_string();
+        let open_cmd = format!("\"{}\" \"%1\"", exe_str);
+        let icon_val = format!("\"{}\",0", exe_str);
+
+        for key in [
+            r"HKCU\Software\Classes\SystemFileAssociations\image\shell\Simage",
+            r"HKCU\Software\Classes\Directory\shell\Simage",
+        ] {
+            run_reg(&["add", key, "/ve", "/d", "Open with Simage", "/f"])?;
+            run_reg(&["add", key, "/v", "Icon", "/d", &icon_val, "/f"])?;
+            let cmd_key = format!(r"{}\command", key);
+            run_reg(&["add", &cmd_key, "/ve", "/d", &open_cmd, "/f"])?;
+        }
+        Ok(())
+    }
+
+    /// Remove per-user HKCU Explorer context menu entries.
+    pub fn unregister_context_menu() -> Result<()> {
+        for key in [
+            r"HKCU\Software\Classes\SystemFileAssociations\image\shell\Simage",
+            r"HKCU\Software\Classes\Directory\shell\Simage",
+        ] {
+            let _ = run_reg(&["delete", key, "/f"]);
+        }
+        Ok(())
+    }
+
+    /// Register per-user HKCU file associations (ProgID, OpenWithProgids, Default Apps Capabilities) for selected extensions.
+    pub fn register_file_associations(exts: &[String]) -> Result<()> {
         let exe = std::env::current_exe()?;
         let exe_str = exe.to_string_lossy().to_string();
         let open_cmd = format!("\"{}\" \"%1\"", exe_str);
@@ -392,18 +422,7 @@ mod imp {
             "/f",
         ])?;
 
-        // 3. Context menu for all image files + directories
-        for key in [
-            r"HKCU\Software\Classes\SystemFileAssociations\image\shell\Simage",
-            r"HKCU\Software\Classes\Directory\shell\Simage",
-        ] {
-            run_reg(&["add", key, "/ve", "/d", "Open with Simage", "/f"])?;
-            run_reg(&["add", key, "/v", "Icon", "/d", &icon_val, "/f"])?;
-            let cmd_key = format!(r"{}\command", key);
-            run_reg(&["add", &cmd_key, "/ve", "/d", &open_cmd, "/f"])?;
-        }
-
-        // 4. OpenWithProgids + Capabilities for Windows Default Apps
+        // 3. OpenWithProgids + Capabilities for Windows Default Apps
         let cap_base = r"HKCU\Software\Simage\Capabilities";
         run_reg(&[
             "add",
@@ -451,13 +470,33 @@ mod imp {
         Ok(())
     }
 
-    /// Register per-user HKCU Explorer context menu + default file associations (no UAC needed).
+    /// Remove per-user HKCU file association entries.
+    pub fn unregister_file_associations() -> Result<()> {
+        for key in [
+            r"HKCU\Software\Classes\Simage.Image",
+            r"HKCU\Software\Classes\Applications\simage.exe",
+            r"HKCU\Software\Simage",
+        ] {
+            let _ = run_reg(&["delete", key, "/f"]);
+        }
+        let _ = run_reg(&[
+            "delete",
+            r"HKCU\Software\RegisteredApplications",
+            "/v",
+            "Simage",
+            "/f",
+        ]);
+        Ok(())
+    }
+
+    /// Register both context menu and default file associations (used by `--register`).
     pub fn register_windows_integration() -> Result<()> {
+        register_context_menu()?;
         let exts: Vec<String> = crate::config::DEFAULT_ASSOCIATED_EXTENSIONS
             .iter()
             .map(|s| s.to_string())
             .collect();
-        register_windows_integration_with_exts(&exts)
+        register_file_associations(&exts)
     }
 
     pub fn open_windows_default_apps() {
@@ -683,25 +722,10 @@ mod imp {
         let _ = Command::new("explorer").arg(url).spawn();
     }
 
-    /// Remove per-user HKCU Explorer context menu & file associations.
+    /// Remove per-user HKCU Explorer context menu & file associations (used by `--unregister`).
     pub fn unregister_windows_integration() -> Result<()> {
-        for key in [
-            r"HKCU\Software\Classes\Simage.Image",
-            r"HKCU\Software\Classes\Applications\simage.exe",
-            r"HKCU\Software\Classes\SystemFileAssociations\image\shell\Simage",
-            r"HKCU\Software\Classes\Directory\shell\Simage",
-            r"HKCU\Software\Simage",
-        ] {
-            let _ = run_reg(&["delete", key, "/f"]);
-        }
-        let _ = run_reg(&[
-            "delete",
-            r"HKCU\Software\RegisteredApplications",
-            "/v",
-            "Simage",
-            "/f",
-        ]);
-        Ok(())
+        unregister_context_menu()?;
+        unregister_file_associations()
     }
 }
 
@@ -742,7 +766,16 @@ mod imp {
     }
     pub fn open_url_in_browser(_url: &str) {}
     pub fn open_windows_default_apps() {}
-    pub fn register_windows_integration_with_exts(_exts: &[String]) -> Result<()> {
+    pub fn register_context_menu() -> Result<()> {
+        Ok(())
+    }
+    pub fn unregister_context_menu() -> Result<()> {
+        Ok(())
+    }
+    pub fn register_file_associations(_exts: &[String]) -> Result<()> {
+        Ok(())
+    }
+    pub fn unregister_file_associations() -> Result<()> {
         Ok(())
     }
     pub fn register_windows_integration() -> Result<()> {
@@ -818,8 +851,20 @@ pub fn open_windows_default_apps() {
     imp::open_windows_default_apps();
 }
 
-pub fn register_windows_integration_with_exts(exts: &[String]) -> Result<()> {
-    imp::register_windows_integration_with_exts(exts)
+pub fn register_context_menu() -> Result<()> {
+    imp::register_context_menu()
+}
+
+pub fn unregister_context_menu() -> Result<()> {
+    imp::unregister_context_menu()
+}
+
+pub fn register_file_associations(exts: &[String]) -> Result<()> {
+    imp::register_file_associations(exts)
+}
+
+pub fn unregister_file_associations() -> Result<()> {
+    imp::unregister_file_associations()
 }
 
 pub fn register_windows_integration() -> Result<()> {

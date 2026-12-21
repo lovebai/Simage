@@ -279,8 +279,8 @@ impl SettingsWindow {
     fn register_associations(&mut self, cx: &mut Context<Self>) {
         let snap = self.snapshot(cx);
         let s = tr(snap.language);
-        match win_ext::register_windows_integration_with_exts(&snap.associated_extensions) {
-            Ok(()) => self.show_banner(s.toast_win_menu_ok, cx),
+        match win_ext::register_file_associations(&snap.associated_extensions) {
+            Ok(()) => self.show_banner(s.toast_assoc_ok, cx),
             Err(e) => self.show_banner(format!("Error: {}", e), cx),
         }
     }
@@ -288,8 +288,26 @@ impl SettingsWindow {
     fn unregister_associations(&mut self, cx: &mut Context<Self>) {
         let snap = self.snapshot(cx);
         let s = tr(snap.language);
-        match win_ext::unregister_windows_integration() {
-            Ok(()) => self.show_banner(s.toast_win_menu_removed, cx),
+        match win_ext::unregister_file_associations() {
+            Ok(()) => self.show_banner(s.toast_assoc_removed, cx),
+            Err(e) => self.show_banner(format!("Error: {}", e), cx),
+        }
+    }
+
+    fn register_context_menu(&mut self, cx: &mut Context<Self>) {
+        let snap = self.snapshot(cx);
+        let s = tr(snap.language);
+        match win_ext::register_context_menu() {
+            Ok(()) => self.show_banner(s.toast_ctx_menu_ok, cx),
+            Err(e) => self.show_banner(format!("Error: {}", e), cx),
+        }
+    }
+
+    fn unregister_context_menu(&mut self, cx: &mut Context<Self>) {
+        let snap = self.snapshot(cx);
+        let s = tr(snap.language);
+        match win_ext::unregister_context_menu() {
+            Ok(()) => self.show_banner(s.toast_ctx_menu_removed, cx),
             Err(e) => self.show_banner(format!("Error: {}", e), cx),
         }
     }
@@ -483,6 +501,8 @@ impl SettingsWindow {
         let intervals = [1u64, 2, 3, 5, 10];
 
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(16.0))
@@ -490,8 +510,10 @@ impl SettingsWindow {
             // Language Card
             .child(
                 setting_card(theme)
+                    .min_w_0()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
                     .gap(px(12.0))
@@ -536,8 +558,10 @@ impl SettingsWindow {
             // Theme Card
             .child(
                 setting_card(theme)
+                    .min_w_0()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
                     .gap(px(12.0))
@@ -706,34 +730,51 @@ impl SettingsWindow {
         let total_count = DEFAULT_ASSOCIATED_EXTENSIONS.len();
 
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(14.0))
             .child(section_title(s.settings_tab_assoc, theme))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child(s.settings_assoc_desc),
-            )
-            // Format selection card
+            // Card 1: Image File Associations
             .child(
                 setting_card(theme)
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
                     .child(
                         div()
+                            .w_full()
                             .flex()
                             .flex_row()
+                            .flex_wrap()
                             .justify_between()
                             .items_center()
+                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(format!("{} / {}", selected_count, total_count)),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(s.settings_assoc_formats_title),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(theme.surface)
+                                            .text_xs()
+                                            .text_color(theme.text_muted)
+                                            .child(format!("{} / {}", selected_count, total_count)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -776,6 +817,16 @@ impl SettingsWindow {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child(s.settings_assoc_desc),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_row()
                             .flex_wrap()
@@ -788,8 +839,8 @@ impl SettingsWindow {
                                         .any(|e| e.eq_ignore_ascii_case(ext));
                                     div()
                                         .id(("assoc-ext", idx))
-                                        .px(px(10.0))
-                                        .py(px(5.0))
+                                        .px(px(9.0))
+                                        .py(px(4.0))
                                         .rounded(px(6.0))
                                         .bg(if checked {
                                             theme.accent_soft
@@ -824,67 +875,133 @@ impl SettingsWindow {
                                         ))
                                 },
                             )),
-                    ),
-            )
-            // Registration buttons
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("settings-register-assoc")
-                            .flex_1()
-                            .py(px(8.0))
-                            .px(px(12.0))
-                            .rounded(px(7.0))
-                            .bg(theme.accent)
-                            .text_color(gpui::white())
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_center()
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.register_associations(cx)
-                            }))
-                            .child(s.register_win_menu),
                     )
                     .child(
                         div()
-                            .id("settings-unregister-assoc")
-                            .py(px(8.0))
-                            .px(px(12.0))
-                            .rounded(px(7.0))
-                            .bg(theme.surface)
-                            .hover(move |st| st.bg(theme.surface_hover))
-                            .text_color(theme.text_muted)
-                            .text_xs()
-                            .text_center()
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.unregister_associations(cx)
-                            }))
-                            .child(s.unregister_win_menu),
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .pt(px(4.0))
+                            .child(
+                                div()
+                                    .id("settings-register-assoc")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.accent)
+                                    .text_color(gpui::white())
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.register_associations(cx)
+                                    }))
+                                    .child(s.settings_assoc_apply),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-unregister-assoc")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.surface)
+                                    .hover(move |st| st.bg(theme.surface_hover))
+                                    .text_color(theme.text_muted)
+                                    .text_xs()
+                                    .text_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.unregister_associations(cx)
+                                    }))
+                                    .child(s.settings_assoc_remove),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-default-apps")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .hover(move |st| st.bg(theme.surface_hover))
+                                    .text_xs()
+                                    .text_color(theme.accent)
+                                    .text_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(|_, _, _| win_ext::open_windows_default_apps())
+                                    .child(s.settings_assoc_default_apps),
+                            ),
                     ),
             )
-            // Open Windows Default Apps button
+            // Card 2: Windows Explorer Context Menu (separate from File Associations)
             .child(
-                div()
-                    .id("settings-default-apps")
-                    .py(px(7.0))
-                    .px(px(12.0))
-                    .rounded(px(7.0))
-                    .bg(theme.panel_bg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .hover(move |st| st.bg(theme.surface_hover))
-                    .text_xs()
-                    .text_color(theme.accent)
-                    .text_center()
-                    .cursor(CursorStyle::PointingHand)
-                    .on_click(|_, _, _| win_ext::open_windows_default_apps())
-                    .child(s.settings_assoc_default_apps),
+                setting_card(theme)
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(s.settings_context_menu_title),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child(s.settings_context_menu_desc),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .pt(px(2.0))
+                            .child(
+                                div()
+                                    .id("settings-register-ctx-menu")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.accent)
+                                    .text_color(gpui::white())
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.register_context_menu(cx)
+                                    }))
+                                    .child(s.settings_context_menu_register),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-unregister-ctx-menu")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.surface)
+                                    .hover(move |st| st.bg(theme.surface_hover))
+                                    .text_color(theme.text_muted)
+                                    .text_xs()
+                                    .text_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.unregister_context_menu(cx)
+                                    }))
+                                    .child(s.settings_context_menu_remove),
+                            ),
+                    ),
             )
             .into_any_element()
     }
@@ -898,6 +1015,8 @@ impl SettingsWindow {
         let shortcuts = shortcuts_list(snap.language);
 
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(12.0))
@@ -1034,6 +1153,8 @@ impl SettingsWindow {
         };
 
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(16.0))
@@ -1323,7 +1444,9 @@ impl Render for SettingsWindow {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .h_full()
+                    .overflow_hidden()
                     .relative()
                     .flex()
                     .flex_col()
@@ -1331,6 +1454,7 @@ impl Render for SettingsWindow {
                         div()
                             .id("settings-content-scroll")
                             .flex_1()
+                            .min_w_0()
                             .min_h_0()
                             .overflow_y_scroll()
                             .p(px(22.0))
