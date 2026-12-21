@@ -544,9 +544,31 @@ fn decode_raw_file(path: &Path, format_name: &str) -> Result<DecodedImage> {
             .collect(),
     };
 
-    let black = raw.blacklevels[0] as f32;
-    let white = (raw.whitelevels[0] as f32).max(black + 1.0);
-    let range = white - black;
+    // Per-channel black/white levels (fall back to channel 0 if a channel has 0 range)
+    let black_for = |ch: usize| -> f32 { raw.blacklevels[ch.min(3)] as f32 };
+    let range_for = |ch: usize| -> f32 {
+        let b = black_for(ch);
+        let w_lvl = raw.whitelevels[ch.min(3)] as f32;
+        let fallback_w = raw.whitelevels[0] as f32;
+        (if w_lvl > b { w_lvl } else { fallback_w } - b).max(1.0)
+    };
+
+    // Active sensor area crop ([top, right, bottom, left] in rawloader)
+    let crop_top = raw.crops[0];
+    let crop_right = raw.crops[1];
+    let crop_bottom = raw.crops[2];
+    let crop_left = raw.crops[3];
+    let (start_x, start_y, active_w, active_h) =
+        if crop_left + crop_right + 4 <= w && crop_top + crop_bottom + 4 <= h {
+            (
+                crop_left,
+                crop_top,
+                w - crop_left - crop_right,
+                h - crop_top - crop_bottom,
+            )
+        } else {
+            (0, 0, w, h)
+        };
 
     // White balance multipliers normalized
     let wb = raw.wb_coeffs;
@@ -558,87 +580,105 @@ fn decode_raw_file(path: &Path, format_name: &str) -> Result<DecodedImage> {
     let wb_g = wb_g / wb_min;
     let wb_b = wb_b / wb_min;
 
-    if raw.cpp == 3 && data_u16.len() >= w * h * 3 {
+    let mut rgba = if raw.cpp == 3 && data_u16.len() >= w * h * 3 {
         // Linear RGB RAW (e.g. some DNGs)
-        let mut rgba = RgbaImage::new(w as u32, h as u32);
-        for y in 0..h {
-            for x in 0..w {
-                let idx = (y * w + x) * 3;
-                let r = linear_to_srgb(((data_u16[idx] as f32 - black) / range) * wb_r);
-                let g = linear_to_srgb(((data_u16[idx + 1] as f32 - black) / range) * wb_g);
-                let b = linear_to_srgb(((data_u16[idx + 2] as f32 - black) / range) * wb_b);
-                rgba.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, 255]));
+        let mut out = RgbaImage::new(active_w as u32, active_h as u32);
+        let (br, rr) = (black_for(0), range_for(0));
+        let (bg, rg) = (black_for(1), range_for(1));
+        let (bb, rb) = (black_for(2), range_for(2));
+        for y in 0..active_h {
+            let sy = start_y + y;
+            for x in 0..active_w {
+                let sx = start_x + x;
+                let idx = (sy * w + sx) * 3;
+                let r = linear_to_srgb(((data_u16[idx] as f32 - br) / rr) * wb_r);
+                let g = linear_to_srgb(((data_u16[idx + 1] as f32 - bg) / rg) * wb_g);
+                let b = linear_to_srgb(((data_u16[idx + 2] as f32 - bb) / rb) * wb_b);
+                out.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, 255]));
             }
         }
-        return Ok(DecodedImage::from_single_rgba(
-            rgba,
-            format_name.to_string(),
-            "RAW Linear RGB".to_string(),
-        ));
-    }
+        out
+    } else {
+        // Half-size 2x2 Bayer demosaic (fast, crisp, zero zipper artifacts)
+        let out_w = (active_w / 2).max(1);
+        let out_h = (active_h / 2).max(1);
+        let mut out = RgbaImage::new(out_w as u32, out_h as u32);
+        let cfa = &raw.cfa;
 
-    // Half-size 2x2 Bayer demosaic (super fast, crisp, zero zipper artifacts!)
-    let out_w = w / 2;
-    let out_h = h / 2;
-    let mut rgba = RgbaImage::new(out_w as u32, out_h as u32);
-    let cfa = &raw.cfa;
+        for y in 0..out_h {
+            let sy = start_y + y * 2;
+            for x in 0..out_w {
+                let sx = start_x + x * 2;
+                let mut r_sum = 0.0f32;
+                let mut g_sum = 0.0f32;
+                let mut b_sum = 0.0f32;
+                let mut r_cnt = 0.0f32;
+                let mut g_cnt = 0.0f32;
+                let mut b_cnt = 0.0f32;
 
-    for y in 0..out_h {
-        let sy = y * 2;
-        for x in 0..out_w {
-            let sx = x * 2;
-            let mut r_sum = 0.0f32;
-            let mut g_sum = 0.0f32;
-            let mut b_sum = 0.0f32;
-            let mut r_cnt = 0.0f32;
-            let mut g_cnt = 0.0f32;
-            let mut b_cnt = 0.0f32;
-
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let px_idx = (sy + dy) * w + (sx + dx);
-                    if px_idx >= data_u16.len() {
-                        continue;
-                    }
-                    let val = ((data_u16[px_idx] as f32 - black) / range).max(0.0);
-                    match cfa.color_at(sy + dy, sx + dx) {
-                        0 => {
-                            r_sum += val;
-                            r_cnt += 1.0;
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let py = sy + dy;
+                        let px = sx + dx;
+                        let px_idx = py * w + px;
+                        if px_idx >= data_u16.len() {
+                            continue;
                         }
-                        2 => {
-                            b_sum += val;
-                            b_cnt += 1.0;
-                        }
-                        _ => {
-                            g_sum += val;
-                            g_cnt += 1.0;
+                        let color = cfa.color_at(py, px);
+                        let ch = color.min(3);
+                        let val = ((data_u16[px_idx] as f32 - black_for(ch)) / range_for(ch)).max(0.0);
+                        match color {
+                            0 => {
+                                r_sum += val;
+                                r_cnt += 1.0;
+                            }
+                            2 => {
+                                b_sum += val;
+                                b_cnt += 1.0;
+                            }
+                            _ => {
+                                g_sum += val;
+                                g_cnt += 1.0;
+                            }
                         }
                     }
                 }
+
+                let r = if r_cnt > 0.0 { (r_sum / r_cnt) * wb_r } else { 0.0 };
+                let g = if g_cnt > 0.0 { (g_sum / g_cnt) * wb_g } else { 0.0 };
+                let b = if b_cnt > 0.0 { (b_sum / b_cnt) * wb_b } else { 0.0 };
+
+                out.put_pixel(
+                    x as u32,
+                    y as u32,
+                    image::Rgba([
+                        linear_to_srgb(r),
+                        linear_to_srgb(g),
+                        linear_to_srgb(b),
+                        255,
+                    ]),
+                );
             }
-
-            let r = if r_cnt > 0.0 { (r_sum / r_cnt) * wb_r } else { 0.0 };
-            let g = if g_cnt > 0.0 { (g_sum / g_cnt) * wb_g } else { 0.0 };
-            let b = if b_cnt > 0.0 { (b_sum / b_cnt) * wb_b } else { 0.0 };
-
-            rgba.put_pixel(
-                x as u32,
-                y as u32,
-                image::Rgba([
-                    linear_to_srgb(r),
-                    linear_to_srgb(g),
-                    linear_to_srgb(b),
-                    255,
-                ]),
-            );
         }
+        out
+    };
+
+    let orientation = read_exif_orientation(path);
+    if orientation != image::metadata::Orientation::NoTransforms {
+        let mut dyn_img = DynamicImage::ImageRgba8(rgba);
+        dyn_img.apply_orientation(orientation);
+        rgba = dyn_img.into_rgba8();
     }
 
+    let color_label = if raw.cpp == 3 {
+        "RAW Linear RGB"
+    } else {
+        "RAW Bayer Demosaic"
+    };
     Ok(DecodedImage::from_single_rgba(
         rgba,
         format_name.to_string(),
-        "RAW Bayer Demosaic".to_string(),
+        color_label.to_string(),
     ))
 }
 
