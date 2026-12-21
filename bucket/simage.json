@@ -1,36 +1,36 @@
 {
-    "version": "0.2.2",
-    "description": "A fast, modern, GPU-accelerated image viewer built with Rust and GPUI.",
-    "homepage": "https://github.com/lovebai/Simage",
-    "license": "MIT",
-    "architecture": {
-        "64bit": {
-            "url": "https://github.com/lovebai/Simage/releases/download/v0.2.2/Simage-v0.2.2-win64-portable.zip",
-            "hash": ""
-        }
-    },
-    "bin": "simage.exe",
-    "shortcuts": [
-        [
-            "simage.exe",
-            "Simage"
-        ]
-    ],
-    "notes": [
-        "Register Windows Explorer context menu & file associations:",
-        "  simage --register",
-        "Unregister Windows Explorer context menu & file associations:",
-        "  simage --unregister"
-    ],
-    "checkver": "github",
-    "autoupdate": {
-        "architecture": {
-            "64bit": {
-                "url": "https://github.com/lovebai/Simage/releases/download/v$version/Simage-v$version-win64-portable.zip",
-                "hash": {
-                    "url": "$baseurl/SHA256SUMS.txt"
-                }
-            }
-        }
+  "version": "0.2.2",
+  "description": "A fast, modern, GPU-accelerated image viewer built with Rust and GPUI.",
+  "homepage": "https://github.com/lovebai/Simage",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/lovebai/Simage/releases/download/v0.2.2/Simage-v0.2.2-win64-portable.zip",
+      "hash": "7a8c96aef3611ac34d2a3e88d7bc4a2f54ed6a70bca18d16ffb0786dc2575fc1"
     }
+  },
+  "bin": "simage.exe",
+  "shortcuts": [
+    [
+      "simage.exe",
+      "Simage"
+    ]
+  ],
+  "notes": [
+    "Register Windows Explorer context menu & file associations:",
+    "  simage --register",
+    "Unregister Windows Explorer context menu & file associations:",
+    "  simage --unregister"
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/lovebai/Simage/releases/download/v$version/Simage-v$version-win64-portable.zip",
+        "hash": {
+          "url": "$baseurl/SHA256SUMS.txt"
+        }
+      }
+    }
+  }
 }
