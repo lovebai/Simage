@@ -1339,6 +1339,68 @@ impl ImageViewer {
         }
     }
 
+    /// Set the current image as Windows desktop wallpaper.
+    /// Supports all formats (WebP, AVIF, HEIC, SVG, RAW) and active transforms/crops by
+    /// exporting to `%APPDATA%\Simage\wallpaper.png` when needed.
+    pub fn set_current_as_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        let ext = current
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let can_use_original =
+            self.transform.is_identity() && matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "bmp");
+
+        if can_use_original {
+            let path = current.path.clone();
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { win_ext::set_desktop_wallpaper(&path) })
+                    .await;
+                let _ = this.update(cx, |viewer, cx| match res {
+                    Ok(()) => {
+                        let msg = viewer.s().toast_wallpaper_ok;
+                        viewer.show_toast(msg, cx);
+                    }
+                    Err(e) => viewer.show_toast(format!("Wallpaper failed: {}", e), cx),
+                });
+            })
+            .detach();
+            return;
+        }
+
+        let Some(rgba) = current.decoded.transformed_first_rgba(self.transform) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let dir = dirs::config_dir()
+                        .unwrap_or_else(std::env::temp_dir)
+                        .join("Simage");
+                    std::fs::create_dir_all(&dir)?;
+                    let wp_path = dir.join("wallpaper.png");
+                    save_rgba_to_path(&rgba, &wp_path)?;
+                    win_ext::set_desktop_wallpaper(&wp_path)
+                })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match res {
+                Ok(()) => {
+                    let msg = viewer.s().toast_wallpaper_ok;
+                    viewer.show_toast(msg, cx);
+                }
+                Err(e) => viewer.show_toast(format!("Wallpaper failed: {}", e), cx),
+            });
+        })
+        .detach();
+    }
+
     pub fn sort_summary(&self) -> String {
         let s = self.s();
         let by = match self.library.sort_by {
@@ -1540,6 +1602,7 @@ impl ImageViewer {
             (true, false, false, "s") => self.save_as_dialog(false, window, cx),
             (true, true, false, "s") => self.save_as_dialog(self.crop_mode, window, cx),
             (true, true, false, "t") => self.toggle_always_on_top(window, cx),
+            (true, true, false, "w") => self.set_current_as_wallpaper(cx),
             (true, false, false, "r") => self.rotate_right(cx),
             (true, false, false, "l") => self.rotate_left(cx),
             (true, false, false, "e") => self.reveal_current(cx),
@@ -1611,6 +1674,10 @@ impl ImageViewer {
                     self.toggle_slideshow(window, cx);
                 } else if self.frameless_mode {
                     self.toggle_frameless(window, cx);
+                } else {
+                    self.persist_config(Some(window));
+                    window.remove_window();
+                    cx.quit();
                 }
             }
             _ => {}

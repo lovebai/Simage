@@ -37,8 +37,9 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
         HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsZoomed, LR_DEFAULTSIZE, LR_SHARED,
-        LoadImageW, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCLBUTTONDOWN,
+        LoadImageW, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SW_RESTORE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, WM_NCLBUTTONDOWN,
         WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows_core::{BOOL, PCWSTR};
@@ -553,6 +554,24 @@ mod imp {
         }
     }
 
+    /// Set the Windows desktop wallpaper to `path` (standard BMP/JPG/PNG file).
+    pub fn set_desktop_wallpaper(path: &Path) -> Result<()> {
+        let clean = crate::library::clean_display_path(path);
+        let wide: Vec<u16> = std::ffi::OsStr::new(&clean)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            SystemParametersInfoW(
+                SPI_SETDESKWALLPAPER,
+                0,
+                Some(wide.as_ptr() as *mut c_void),
+                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn open_url_in_browser(url: &str) {
         let _ = Command::new("explorer").arg(url).spawn();
     }
@@ -611,6 +630,9 @@ mod imp {
     ) -> Option<(u32, u32, Vec<u8>)> {
         None
     }
+    pub fn set_desktop_wallpaper(_path: &std::path::Path) -> Result<()> {
+        Ok(())
+    }
     pub fn open_url_in_browser(_url: &str) {}
     pub fn register_windows_integration() -> Result<()> {
         Ok(())
@@ -668,6 +690,10 @@ pub fn copy_bgra_to_clipboard(width: u32, height: u32, bgra: &[u8]) -> Result<()
 
 pub fn extract_shell_thumbnail_bgra(path: &std::path::Path, max_dim: u32) -> Option<(u32, u32, Vec<u8>)> {
     imp::extract_shell_thumbnail_bgra(path, max_dim)
+}
+
+pub fn set_desktop_wallpaper(path: &std::path::Path) -> Result<()> {
+    imp::set_desktop_wallpaper(path)
 }
 
 pub fn open_url_in_browser(url: &str) {

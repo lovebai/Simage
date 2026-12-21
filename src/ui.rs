@@ -2072,6 +2072,14 @@ fn render_context_menu(
                     },
                 )),
             )
+            .child(
+                ctx_menu_item("ctx-wallpaper", s.set_wallpaper, false, theme).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.set_current_as_wallpaper(cx);
+                    }),
+                ),
+            )
             .child(ctx_menu_sep(theme))
             .child(
                 ctx_menu_item("ctx-fit", s.fit, false, theme).on_click(cx.listener(
