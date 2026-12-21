@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/lovebai/Simage/releases/download/v0.3.0/Simage-v0.3.0-win64-portable.zip",
-      "hash": "sha256:4805eaea22aca50e076ed0efb310ad47fb303511af2323ecd643e0e7f8699225"
+      "hash": "4805eaea22aca50e076ed0efb310ad47fb303511af2323ecd643e0e7f8699225"
     }
   },
   "bin": "simage.exe",
