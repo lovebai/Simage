@@ -484,3 +484,41 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_display_path, format_file_size, is_supported_image};
+    use std::path::Path;
+
+    #[test]
+    fn test_clean_display_path() {
+        assert_eq!(
+            clean_display_path(Path::new(r"\\?\C:\Users\Test\a.png")),
+            r"C:\Users\Test\a.png"
+        );
+        assert_eq!(
+            clean_display_path(Path::new(r"\\?\UNC\server\share\a.png")),
+            r"\\server\share\a.png"
+        );
+        assert_eq!(
+            clean_display_path(Path::new(r"C:\Users\Test\a.png")),
+            r"C:\Users\Test\a.png"
+        );
+    }
+
+    #[test]
+    fn test_format_file_size() {
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(2048), "2.0 KB");
+        assert_eq!(format_file_size(5 * 1024 * 1024), "5.00 MB");
+    }
+
+    #[test]
+    fn test_is_supported_image() {
+        assert!(is_supported_image(Path::new("photo.PNG")));
+        assert!(is_supported_image(Path::new("shot.heic")));
+        assert!(is_supported_image(Path::new("raw.CR2")));
+        assert!(!is_supported_image(Path::new("notes.txt")));
+        assert!(!is_supported_image(Path::new("no_ext")));
+    }
+}

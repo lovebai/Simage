@@ -1051,3 +1051,78 @@ impl ThumbnailLruCache {
         self.entries.drain().map(|(_, v)| v).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_image(w: u32, h: u32) -> DecodedImage {
+        let mut rgba = RgbaImage::new(w, h);
+        rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        DecodedImage::from_single_rgba(rgba, "PNG".into(), "Rgba8".into())
+    }
+
+    #[test]
+    fn test_image_transform_cycles() {
+        let mut t = ImageTransform::default();
+        assert!(t.is_identity());
+        t.rotate_right();
+        assert_eq!(t.rotation, 90);
+        t.rotate_left();
+        assert_eq!(t.rotation, 0);
+        t.toggle_flip_h();
+        assert!(!t.is_identity());
+        t.reset();
+        assert!(t.is_identity());
+    }
+
+    #[test]
+    fn test_format_aspect_ratio() {
+        assert_eq!(format_aspect_ratio(1920, 1080), "16:9 (1.78)");
+        assert_eq!(format_aspect_ratio(1080, 1920), "9:16 (0.56)");
+        assert_eq!(format_aspect_ratio(0, 100), "-");
+    }
+
+    #[test]
+    fn test_with_transform_rotates_and_preserves_bgra() {
+        let img = dummy_image(4, 2);
+        let mut t = ImageTransform::default();
+        t.rotate_right();
+        let (rotated, w, h) = img.with_transform(t);
+        assert_eq!((w, h), (2, 4));
+        // Original (0,0) red pixel moves to top-right (1,0) after 90° CW rotation
+        assert_eq!(sample_bgra_pixel(&rotated, 1, 0), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn test_thumbnail_lru_promotes_accessed_entry() {
+        let mut cache = ThumbnailLruCache::new(2);
+        let p1 = PathBuf::from("a.png");
+        let p2 = PathBuf::from("b.png");
+        let p3 = PathBuf::from("c.png");
+        cache.insert(p1.clone(), dummy_image(2, 2).render_image);
+        cache.insert(p2.clone(), dummy_image(2, 2).render_image);
+        // Access p1 so p2 becomes least-recently-used
+        assert!(cache.get(&p1).is_some());
+        cache.insert(p3.clone(), dummy_image(2, 2).render_image);
+        assert!(cache.contains_key(&p1));
+        assert!(!cache.contains_key(&p2));
+        assert!(cache.contains_key(&p3));
+    }
+
+    #[test]
+    fn test_image_lru_capacity_eviction() {
+        let mut cache = ImageLruCache::new(2, 64 * 1024 * 1024);
+        let p1 = PathBuf::from("1.png");
+        let p2 = PathBuf::from("2.png");
+        let p3 = PathBuf::from("3.png");
+        assert!(cache.insert(p1.clone(), dummy_image(4, 4)).is_empty());
+        assert!(cache.insert(p2.clone(), dummy_image(4, 4)).is_empty());
+        assert!(cache.get(&p1).is_some());
+        let evicted = cache.insert(p3.clone(), dummy_image(4, 4));
+        assert_eq!(evicted.len(), 1);
+        assert!(cache.contains(&p1));
+        assert!(!cache.contains(&p2));
+        assert!(cache.contains(&p3));
+    }
+}

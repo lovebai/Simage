@@ -2016,3 +2016,34 @@ impl Render for ImageViewer {
         crate::ui::render_viewer(self, window, cx)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PickedColor;
+
+    #[test]
+    fn test_picked_color_formats() {
+        let red = PickedColor {
+            x: 1,
+            y: 2,
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        assert_eq!(red.hex(), "#FF0000");
+        assert_eq!(red.rgb_str(), "rgb(255, 0, 0)");
+        assert_eq!(red.hsl_str(), "hsl(0, 100%, 50%)");
+
+        let semi = PickedColor {
+            x: 0,
+            y: 0,
+            r: 0,
+            g: 128,
+            b: 255,
+            a: 128,
+        };
+        assert_eq!(semi.hex(), "#0080FF80");
+        assert!(semi.rgb_str().starts_with("rgba(0, 128, 255,"));
+    }
+}

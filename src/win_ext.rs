@@ -918,3 +918,18 @@ pub fn unregister_windows_integration() -> Result<()> {
 pub fn check_github_latest_release(repo_api_url: &str) -> Result<ReleaseInfo> {
     imp::check_github_latest_release(repo_api_url)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer_version;
+
+    #[test]
+    fn test_is_newer_version() {
+        assert!(is_newer_version("0.2.0", "v0.3.0"));
+        assert!(is_newer_version("0.3.0", "0.3.1"));
+        assert!(is_newer_version("0.3.0", "V1.0.0"));
+        assert!(!is_newer_version("0.3.0", "v0.3.0"));
+        assert!(!is_newer_version("0.3.1", "0.3.0"));
+        assert!(!is_newer_version("1.0.0", "0.9.9"));
+    }
+}
