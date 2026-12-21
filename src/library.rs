@@ -418,8 +418,10 @@ impl ImageLibrary {
 pub fn reveal_in_file_manager(path: &Path) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        let clean = clean_display_path(path);
         std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
+            .raw_arg(format!("/select,\"{}\"", clean))
             .spawn()?;
     }
     #[cfg(target_os = "macos")]
