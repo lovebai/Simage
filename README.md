@@ -19,7 +19,7 @@ A fast, modern, GPU-accelerated image viewer for Windows built with **Rust + GPU
 
 ---
 
-## Features (v0.2.2)
+## Features
 
 ### Decoding & Performance
 - **Wide Format Support**:
