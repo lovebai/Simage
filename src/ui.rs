@@ -108,7 +108,7 @@ pub fn render_viewer(
         })
         // 5. Shortcuts & System Integration Overlay
         .when(viewer.show_help, |el| {
-            el.child(render_help_overlay(viewer, theme, s, cx))
+            el.child(render_help_overlay(viewer, vp, theme, s, cx))
         })
         // 6. Delete Confirmation Modal
         .when(viewer.pending_delete_confirm, |el| {
@@ -1738,25 +1738,31 @@ fn render_status_bar(
 
 fn render_help_overlay(
     viewer: &ImageViewer,
+    viewport_size: Size<Pixels>,
     theme: Theme,
     s: Strings,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
     let shortcuts = shortcuts_list(viewer.language);
+    let modal_w = (f32::from(viewport_size.width) - 32.0).clamp(280.0, 540.0);
+    let modal_max_h = (f32::from(viewport_size.height) - 32.0).max(180.0);
 
     div()
         .id("help-backdrop")
         .absolute()
         .inset_0()
+        .p(px(16.0))
         .bg(theme.overlay_bg)
         .flex()
         .items_center()
         .justify_center()
         .on_click(cx.listener(|this, _, _, cx| this.toggle_help(cx)))
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .w(px(540.0))
-                .p(px(22.0))
+                .w(px(modal_w))
+                .max_h(px(modal_max_h))
+                .p(px(18.0))
                 .rounded(px(12.0))
                 .bg(theme.panel_bg)
                 .border_1()
@@ -1765,13 +1771,17 @@ fn render_help_overlay(
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
+                .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // Fixed header
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .flex_row()
                         .justify_between()
                         .items_center()
+                        .gap(px(8.0))
                         .pb(px(8.0))
                         .border_b_1()
                         .border_color(theme.border)
@@ -1788,92 +1798,121 @@ fn render_help_overlay(
                                 .child(s.help_close_hint),
                         ),
                 )
-                .children(shortcuts.into_iter().map(|(keys, desc)| {
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .items_center()
-                        .py(px(2.0))
-                        .child(
-                            div()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .bg(theme.surface)
-                                .text_xs()
-                                .text_color(theme.accent)
-                                .child(keys),
-                        )
-                        .child(div().text_xs().text_color(theme.text).child(desc))
-                }))
+                // Scrollable shortcuts list (never overflows small/Window-Fit windows)
                 .child(
                     div()
-                        .mt(px(8.0))
-                        .pt(px(10.0))
-                        .border_t_1()
-                        .border_color(theme.border)
+                        .id("help-shortcuts-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .pr(px(4.0))
                         .flex()
-                        .flex_row()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .children(shortcuts.into_iter().map(|(keys, desc)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(8.0))
+                                .py(px(2.0))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(theme.surface)
+                                        .text_xs()
+                                        .text_color(theme.accent)
+                                        .child(keys),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.text)
+                                        .text_right()
+                                        .child(desc),
+                                )
+                        })),
+                )
+                // Fixed footer
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
                         .gap(px(8.0))
                         .child(
                             div()
-                                .id("win-register-btn")
-                                .flex_1()
-                                .py(px(7.0))
-                                .rounded(px(6.0))
-                                .bg(theme.accent)
-                                .text_color(gpui::white())
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.register_windows_menu(cx)
-                                }))
-                                .child(s.register_win_menu),
+                                .mt(px(4.0))
+                                .pt(px(10.0))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("win-register-btn")
+                                        .flex_1()
+                                        .py(px(7.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.accent)
+                                        .text_color(gpui::white())
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.register_windows_menu(cx)
+                                        }))
+                                        .child(s.register_win_menu),
+                                )
+                                .child(
+                                    div()
+                                        .id("win-unregister-btn")
+                                        .px(px(12.0))
+                                        .py(px(7.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.surface)
+                                        .hover(move |st| st.bg(theme.surface_hover))
+                                        .text_color(theme.text_muted)
+                                        .text_xs()
+                                        .text_center()
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.unregister_windows_menu(cx)
+                                        }))
+                                        .child(s.unregister_win_menu),
+                                ),
                         )
                         .child(
                             div()
-                                .id("win-unregister-btn")
-                                .px(px(12.0))
-                                .py(px(7.0))
+                                .id("help-github-btn")
+                                .py(px(6.0))
                                 .rounded(px(6.0))
                                 .bg(theme.surface)
                                 .hover(move |st| st.bg(theme.surface_hover))
-                                .text_color(theme.text_muted)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
                                 .text_xs()
-                                .text_center()
+                                .text_color(theme.accent)
                                 .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.unregister_windows_menu(cx)
-                                }))
-                                .child(s.unregister_win_menu),
+                                .on_click(cx.listener(|this, _, _, _| this.open_github_repo()))
+                                .child(
+                                    svg()
+                                        .path("icons/github.svg")
+                                        .size(px(14.0))
+                                        .text_color(theme.accent),
+                                )
+                                .child(format!("{}", s.github_repo)),
                         ),
-                )
-                .child(
-                    div()
-                        .id("help-github-btn")
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(theme.surface)
-                        .hover(move |st| st.bg(theme.surface_hover))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .text_xs()
-                        .text_color(theme.accent)
-                        .cursor(CursorStyle::PointingHand)
-                        .on_click(cx.listener(|this, _, _, _| this.open_github_repo()))
-                        .child(
-                            svg()
-                                .path("icons/github.svg")
-                                .size(px(14.0))
-                                .text_color(theme.accent),
-                        )
-                        .child(format!("{}", s.github_repo)),
                 ),
         )
 }
