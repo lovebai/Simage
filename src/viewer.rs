@@ -327,7 +327,8 @@ impl ImageViewer {
         self.config.sort_order = self.library.sort_order;
         self.config.slideshow_interval_secs = self.slideshow_interval_secs;
         if let Some(dir) = &self.library.current_dir {
-            self.config.last_opened_dir = Some(dir.clone());
+            self.config.last_opened_dir =
+                Some(PathBuf::from(crate::library::clean_display_path(dir)));
         }
         if let Some(win) = window {
             let vp = win.viewport_size();
@@ -366,21 +367,29 @@ impl ImageViewer {
             .library
             .current_dir
             .clone()
-            .or_else(|| self.config.last_opened_dir.clone());
+            .or_else(|| self.config.last_opened_dir.clone())
+            .map(|d| PathBuf::from(crate::library::clean_display_path(&d)));
         cx.spawn_in(window, async move |this, cx| {
+            // Run rfd on a dedicated OS thread with a clean COM STA apartment,
+            // isolated from background_executor worker threads that initialize COM MTA (WIC/Shell).
             let picked = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut dialog = rfd::FileDialog::new().add_filter(
-                        "Images (PNG, JPG, WebP, GIF, SVG, RAW, AVIF, HEIC...)",
-                        crate::library::SUPPORTED_EXTENSIONS,
-                    );
-                    if let Some(dir) = start_dir {
-                        if dir.exists() {
-                            dialog = dialog.set_directory(dir);
+                    std::thread::spawn(move || {
+                        let mut dialog = rfd::FileDialog::new().add_filter(
+                            "Images (PNG, JPG, WebP, GIF, SVG, RAW, AVIF, HEIC...)",
+                            crate::library::SUPPORTED_EXTENSIONS,
+                        );
+                        if let Some(dir) = start_dir {
+                            if dir.exists() {
+                                dialog = dialog.set_directory(dir);
+                            }
                         }
-                    }
-                    dialog.pick_file()
+                        dialog.pick_file()
+                    })
+                    .join()
+                    .ok()
+                    .flatten()
                 })
                 .await;
 
@@ -398,18 +407,25 @@ impl ImageViewer {
             .library
             .current_dir
             .clone()
-            .or_else(|| self.config.last_opened_dir.clone());
+            .or_else(|| self.config.last_opened_dir.clone())
+            .map(|d| PathBuf::from(crate::library::clean_display_path(&d)));
         cx.spawn_in(window, async move |this, cx| {
+            // Run rfd on a dedicated OS thread with a clean COM STA apartment.
             let picked = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start_dir {
-                        if dir.exists() {
-                            dialog = dialog.set_directory(dir);
+                    std::thread::spawn(move || {
+                        let mut dialog = rfd::FileDialog::new();
+                        if let Some(dir) = start_dir {
+                            if dir.exists() {
+                                dialog = dialog.set_directory(dir);
+                            }
                         }
-                    }
-                    dialog.pick_folder()
+                        dialog.pick_folder()
+                    })
+                    .join()
+                    .ok()
+                    .flatten()
                 })
                 .await;
 
@@ -464,27 +480,36 @@ impl ImageViewer {
                 }
             })
             .unwrap_or_else(|| "image.png".to_string());
-        let start_dir = self.library.current_dir.clone();
+        let start_dir = self
+            .library
+            .current_dir
+            .clone()
+            .map(|d| PathBuf::from(crate::library::clean_display_path(&d)));
 
         cx.spawn_in(window, async move |this, cx| {
             let dest = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_file_name(&default_name)
-                        .add_filter("PNG Image", &["png"])
-                        .add_filter("JPEG Image", &["jpg", "jpeg"])
-                        .add_filter("WebP Image", &["webp"])
-                        .add_filter("BMP Image", &["bmp"])
-                        .add_filter("TIFF Image", &["tiff", "tif"])
-                        .add_filter("ICO Icon", &["ico"])
-                        .add_filter("QOI Image", &["qoi"]);
-                    if let Some(dir) = start_dir {
-                        if dir.exists() {
-                            dialog = dialog.set_directory(dir);
+                    std::thread::spawn(move || {
+                        let mut dialog = rfd::FileDialog::new()
+                            .set_file_name(&default_name)
+                            .add_filter("PNG Image", &["png"])
+                            .add_filter("JPEG Image", &["jpg", "jpeg"])
+                            .add_filter("WebP Image", &["webp"])
+                            .add_filter("BMP Image", &["bmp"])
+                            .add_filter("TIFF Image", &["tiff", "tif"])
+                            .add_filter("ICO Icon", &["ico"])
+                            .add_filter("QOI Image", &["qoi"]);
+                        if let Some(dir) = start_dir {
+                            if dir.exists() {
+                                dialog = dialog.set_directory(dir);
+                            }
                         }
-                    }
-                    dialog.save_file()
+                        dialog.save_file()
+                    })
+                    .join()
+                    .ok()
+                    .flatten()
                 })
                 .await;
 
