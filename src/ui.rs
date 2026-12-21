@@ -1589,7 +1589,7 @@ fn render_info_panel(
 }
 
 fn render_gallery(
-    viewer: &ImageViewer,
+    viewer: &mut ImageViewer,
     theme: Theme,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
@@ -1598,6 +1598,20 @@ fn render_gallery(
     let radius = 14usize;
     let start = current_idx.saturating_sub(radius);
     let end = (current_idx + radius + 1).min(total);
+
+    let items: Vec<_> = (start..end)
+        .map(|idx| {
+            let path = viewer.library.files[idx].clone();
+            let is_active = Some(idx) == viewer.library.current_index;
+            let thumb = viewer.thumbnails.get(&path);
+            let file_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            (idx, is_active, thumb, file_name)
+        })
+        .collect();
 
     div()
         .id("simage-gallery")
@@ -1613,15 +1627,7 @@ fn render_gallery(
         .justify_center()
         .gap(px(8.0))
         .overflow_hidden()
-        .children((start..end).map(|idx| {
-            let path = &viewer.library.files[idx];
-            let is_active = Some(idx) == viewer.library.current_index;
-            let thumb = viewer.thumbnails.get(path).cloned();
-            let file_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
+        .children(items.into_iter().map(|(idx, is_active, thumb, file_name)| {
 
             div()
                 .id(("gallery-item", idx))

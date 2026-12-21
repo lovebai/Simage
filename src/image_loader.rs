@@ -972,8 +972,13 @@ impl ThumbnailLruCache {
         self.entries.contains_key(path)
     }
 
-    pub fn get(&self, path: &Path) -> Option<&Arc<RenderImage>> {
-        self.entries.get(path)
+    pub fn get(&mut self, path: &Path) -> Option<Arc<RenderImage>> {
+        let thumb = self.entries.get(path)?.clone();
+        if let Some(pos) = self.order.iter().position(|p| p == path) {
+            self.order.remove(pos);
+            self.order.push_back(path.to_path_buf());
+        }
+        Some(thumb)
     }
 
     pub fn insert(&mut self, path: PathBuf, thumb: Arc<RenderImage>) -> Option<Arc<RenderImage>> {

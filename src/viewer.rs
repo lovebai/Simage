@@ -49,7 +49,7 @@ impl CropAspect {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickedColor {
     pub x: u32,
     pub y: u32,
@@ -1926,8 +1926,10 @@ impl ImageViewer {
     ) {
         if self.color_picker_mode {
             let new_color = self.sample_color_at_window_pos(event.position);
-            self.picked_color = new_color;
-            cx.notify();
+            if new_color != self.picked_color {
+                self.picked_color = new_color;
+                cx.notify();
+            }
             return;
         }
 
