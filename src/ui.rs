@@ -1050,14 +1050,7 @@ fn render_canvas_content(
                                 .text_xs()
                                 .text_color(theme.accent)
                                 .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, _| this.open_github_repo()))
-                                .child(
-                                    svg()
-                                        .path("icons/github.svg")
-                                        .size(px(13.0))
-                                        .text_color(theme.accent),
-                                )
-                                .child("github.com/lovebai/Simage"),
+                                .on_click(cx.listener(|this, _, _, _| this.open_github_repo())),
                         ),
                 ),
         )
@@ -1880,7 +1873,7 @@ fn render_help_overlay(
                                 .size(px(14.0))
                                 .text_color(theme.accent),
                         )
-                        .child(format!("{} · github.com/lovebai/Simage", s.github_repo)),
+                        .child(format!("{}", s.github_repo)),
                 ),
         )
 }

@@ -10,10 +10,8 @@
   <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
 </p>
 
-基于 **Rust + GPUI 0.3** 构建的高性能 GPU 加速看图软件，功能与交互参考 **ImageGlass**，支持多格式解码、中英双语、窗口自适应、真无边框模式、裁剪导出、EXIF 拍摄信息与实时取色，开箱即用。
+基于 **Rust + GPUI 0.3** 构建的高性能 GPU 加速看图软件，支持多格式解码、中英双语、窗口自适应、真无边框模式、裁剪导出、EXIF 拍摄信息与实时取色，开箱即用。
 
-- 开源仓库：[https://github.com/lovebai/Simage](https://github.com/lovebai/Simage)
-- 下载发布版：[GitHub Releases](https://github.com/lovebai/Simage/releases)
 
 ---
 
