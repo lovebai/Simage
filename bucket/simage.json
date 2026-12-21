@@ -1,11 +1,11 @@
 {
-    "version": "0.2.0",
+    "version": "0.2.2",
     "description": "A fast, modern, GPU-accelerated image viewer built with Rust and GPUI.",
     "homepage": "https://github.com/lovebai/Simage",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/lovebai/Simage/releases/download/v0.2.0/Simage-v0.2.0-win64-portable.zip",
+            "url": "https://github.com/lovebai/Simage/releases/download/v0.2.2/Simage-v0.2.2-win64-portable.zip",
             "hash": ""
         }
     },
