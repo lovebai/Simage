@@ -8,11 +8,13 @@ use crate::library::{
     ExifInfo, FileMetadataInfo, ImageLibrary, SortBy, SortOrder, read_exif_info,
     reveal_in_file_manager,
 };
+use crate::settings::{SettingsTab, SettingsWindow};
 use crate::theme::{Theme, ThemeMode};
 use crate::win_ext;
 use gpui::{
-    ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent, Size, Task, Window, px,
+    AppContext, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent,
+    Size, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -183,7 +185,7 @@ pub struct ImageViewer {
     pub show_toolbar: bool,
     pub show_gallery: bool,
     pub show_info: bool,
-    pub show_help: bool,
+    pub settings_window: Option<WindowHandle<SettingsWindow>>,
     pub pending_delete_confirm: bool,
     pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
@@ -259,7 +261,7 @@ impl ImageViewer {
             crop_selection: None,
             color_picker_mode: false,
             picked_color: None,
-            show_help: false,
+            settings_window: None,
             pending_delete_confirm: false,
             context_menu_pos: None,
             frameless_mode: false,
@@ -1466,23 +1468,64 @@ impl ImageViewer {
         }
     }
 
-    pub fn register_windows_menu(&mut self, cx: &mut Context<Self>) {
-        match win_ext::register_windows_integration() {
-            Ok(()) => {
-                let msg = self.s().toast_win_menu_ok;
-                self.show_toast(msg, cx);
+    pub fn open_settings(
+        &mut self,
+        initial_tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handle) = self.settings_window {
+            let res = handle.update(cx, |settings, win, cx| {
+                settings.set_tab(initial_tab, cx);
+                settings.sync_from_viewer(win, cx);
+                win.activate_window();
+            });
+            if res.is_ok() {
+                return;
             }
-            Err(e) => self.show_toast(format!("Error: {}", e), cx),
+            self.settings_window = None;
         }
+
+        let title = self.s().settings_window_title;
+        let viewer_weak = cx.entity().downgrade();
+        let main_window = window.window_handle();
+        let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+
+        let open_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.into()),
+                    ..Default::default()
+                }),
+                window_min_size: Some(size(px(600.0), px(440.0))),
+                ..Default::default()
+            },
+            move |win, cx| {
+                cx.new(|cx| SettingsWindow::new(viewer_weak, main_window, initial_tab, win, cx))
+            },
+        );
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(handle) = open_task.await {
+                let _ = this.update(cx, |viewer, _cx| {
+                    viewer.settings_window = Some(handle);
+                });
+            }
+        })
+        .detach();
     }
 
-    pub fn unregister_windows_menu(&mut self, cx: &mut Context<Self>) {
-        match win_ext::unregister_windows_integration() {
-            Ok(()) => {
-                let msg = self.s().toast_win_menu_removed;
-                self.show_toast(msg, cx);
+    fn sync_settings_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window {
+            if handle
+                .update(cx, |settings, win, cx| {
+                    settings.sync_from_viewer(win, cx);
+                })
+                .is_err()
+            {
+                self.settings_window = None;
             }
-            Err(e) => self.show_toast(format!("Error: {}", e), cx),
         }
     }
 
@@ -1530,6 +1573,7 @@ impl ImageViewer {
     pub fn toggle_checkerboard(&mut self, cx: &mut Context<Self>) {
         self.show_checkerboard = !self.show_checkerboard;
         self.persist_config(None);
+        self.sync_settings_window(cx);
         cx.notify();
     }
 
@@ -1539,6 +1583,7 @@ impl ImageViewer {
             self.schedule_visible_thumbnails(cx);
         }
         self.persist_config(None);
+        self.sync_settings_window(cx);
         cx.notify();
     }
 
@@ -1552,6 +1597,7 @@ impl ImageViewer {
         self.theme_mode = self.theme_mode.toggle();
         win_ext::set_window_dark_mode(window, self.theme_mode == ThemeMode::Dark);
         self.persist_config(Some(window));
+        self.sync_settings_window(cx);
         let label = match self.theme_mode {
             ThemeMode::Dark => self.s().theme_dark,
             ThemeMode::Light => self.s().theme_light,
@@ -1563,13 +1609,9 @@ impl ImageViewer {
     pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
         self.language = self.language.toggle();
         self.persist_config(None);
+        self.sync_settings_window(cx);
         let msg = self.s().toast_lang_switched;
         self.show_toast(msg, cx);
-        cx.notify();
-    }
-
-    pub fn toggle_help(&mut self, cx: &mut Context<Self>) {
-        self.show_help = !self.show_help;
         cx.notify();
     }
 
@@ -1597,6 +1639,7 @@ impl ImageViewer {
         }
 
         match (ctrl, shift, alt, key) {
+            (true, false, false, ",") => self.open_settings(SettingsTab::General, window, cx),
             (true, false, false, "o") => self.open_file_dialog(window, cx),
             (true, true, false, "o") => self.open_folder_dialog(window, cx),
             (true, false, false, "s") => self.save_as_dialog(false, window, cx),
@@ -1653,13 +1696,12 @@ impl ImageViewer {
             (false, _, false, "f10") => self.toggle_frameless_fit(window, cx),
             (false, _, false, "f11") => self.toggle_frameless(window, cx),
             (false, _, false, "delete") => self.request_trash_current(cx),
-            (false, _, false, "f1") | (false, _, false, "?") => self.toggle_help(cx),
+            (false, _, false, "f1") | (false, _, false, "?") => {
+                self.open_settings(SettingsTab::Shortcuts, window, cx)
+            }
             (false, _, false, "escape") => {
                 if self.context_menu_pos.is_some() {
                     self.context_menu_pos = None;
-                    cx.notify();
-                } else if self.show_help {
-                    self.show_help = false;
                     cx.notify();
                 } else if self.crop_mode {
                     self.crop_mode = false;

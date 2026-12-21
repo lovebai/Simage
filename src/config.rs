@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+pub const DEFAULT_ASSOCIATED_EXTENSIONS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tif", ".tiff", ".svg", ".avif",
+    ".heic", ".heif", ".dng", ".cr2", ".nef", ".arw", ".qoi", ".tga",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -22,6 +27,7 @@ pub struct AppConfig {
     pub window_width: f32,
     pub window_height: f32,
     pub last_opened_dir: Option<PathBuf>,
+    pub associated_extensions: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -41,6 +47,10 @@ impl Default for AppConfig {
             window_width: 1240.0,
             window_height: 820.0,
             last_opened_dir: None,
+            associated_extensions: DEFAULT_ASSOCIATED_EXTENSIONS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }

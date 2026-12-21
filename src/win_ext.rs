@@ -7,6 +7,40 @@
 use anyhow::Result;
 use gpui::Window;
 
+#[derive(Debug, Clone)]
+pub struct ReleaseInfo {
+    pub tag_name: String,
+    pub html_url: String,
+    pub summary: String,
+}
+
+/// Compare two semver-like version strings (e.g. "0.2.2" vs "v0.3.0").
+/// Returns true if `latest` is strictly newer than `current`.
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['.', '-', '+'])
+            .take(3)
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let cur = parse(current);
+    let lat = parse(latest);
+    let len = cur.len().max(lat.len());
+    for i in 0..len {
+        let c = *cur.get(i).unwrap_or(&0);
+        let l = *lat.get(i).unwrap_or(&0);
+        if l > c {
+            return true;
+        }
+        if l < c {
+            return false;
+        }
+    }
+    false
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use anyhow::{Result, anyhow};
@@ -293,7 +327,12 @@ mod imp {
     }
 
     fn run_reg(args: &[&str]) -> Result<()> {
-        let status = Command::new("reg.exe").args(args).status()?;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let status = Command::new("reg.exe")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()?;
         if status.success() {
             Ok(())
         } else {
@@ -301,8 +340,8 @@ mod imp {
         }
     }
 
-    /// Register per-user HKCU Explorer context menu + file associations (no UAC needed).
-    pub fn register_windows_integration() -> Result<()> {
+    /// Register per-user HKCU Explorer context menu + file associations for selected extensions (no UAC needed).
+    pub fn register_windows_integration_with_exts(exts: &[String]) -> Result<()> {
         let exe = std::env::current_exe()?;
         let exe_str = exe.to_string_lossy().to_string();
         let open_cmd = format!("\"{}\" \"%1\"", exe_str);
@@ -394,18 +433,86 @@ mod imp {
             "/f",
         ])?;
 
-        let assoc_exts = [
-            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tif", ".tiff", ".svg",
-            ".avif", ".heic", ".heif", ".dng", ".cr2", ".nef", ".arw", ".qoi", ".tga",
-        ];
+        // Clear previous FileAssociations before writing the selected set
         let fa_key = format!(r"{}\FileAssociations", cap_base);
-        for ext in assoc_exts {
+        let _ = run_reg(&["delete", &fa_key, "/f"]);
+
+        for raw_ext in exts {
+            let ext = if raw_ext.starts_with('.') {
+                raw_ext.to_ascii_lowercase()
+            } else {
+                format!(".{}", raw_ext.to_ascii_lowercase())
+            };
             let owp_key = format!(r"HKCU\Software\Classes\{}\OpenWithProgids", ext);
             let _ = run_reg(&["add", &owp_key, "/v", "Simage.Image", "/t", "REG_NONE", "/f"]);
-            let _ = run_reg(&["add", &fa_key, "/v", ext, "/d", "Simage.Image", "/f"]);
+            let _ = run_reg(&["add", &fa_key, "/v", &ext, "/d", "Simage.Image", "/f"]);
         }
 
         Ok(())
+    }
+
+    /// Register per-user HKCU Explorer context menu + default file associations (no UAC needed).
+    pub fn register_windows_integration() -> Result<()> {
+        let exts: Vec<String> = crate::config::DEFAULT_ASSOCIATED_EXTENSIONS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        register_windows_integration_with_exts(&exts)
+    }
+
+    pub fn open_windows_default_apps() {
+        let _ = Command::new("explorer").arg("ms-settings:defaultapps").spawn();
+    }
+
+    pub fn check_github_latest_release(repo_api_url: &str) -> Result<super::ReleaseInfo> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let output = Command::new("curl.exe")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "12",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "User-Agent: Simage-UpdateChecker",
+                repo_api_url,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(anyhow!(if stderr.is_empty() {
+                format!("HTTP request failed ({})", output.status)
+            } else {
+                stderr
+            }));
+        }
+
+        let val: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let tag_name = val
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("Missing tag_name in GitHub API response"))?
+            .to_string();
+        let html_url = val
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("https://github.com/lovebai/Simage/releases")
+            .to_string();
+        let summary = val
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&tag_name)
+            .to_string();
+
+        Ok(super::ReleaseInfo {
+            tag_name,
+            html_url,
+            summary,
+        })
     }
 
     /// Copy a 32-bit BGRA image directly to the Windows clipboard as `CF_DIB` (universal bottom-up 32bpp).
@@ -634,11 +741,18 @@ mod imp {
         Ok(())
     }
     pub fn open_url_in_browser(_url: &str) {}
+    pub fn open_windows_default_apps() {}
+    pub fn register_windows_integration_with_exts(_exts: &[String]) -> Result<()> {
+        Ok(())
+    }
     pub fn register_windows_integration() -> Result<()> {
         Ok(())
     }
     pub fn unregister_windows_integration() -> Result<()> {
         Ok(())
+    }
+    pub fn check_github_latest_release(_repo_api_url: &str) -> Result<super::ReleaseInfo> {
+        Err(anyhow::anyhow!("Not implemented on this platform"))
     }
 }
 
@@ -700,10 +814,22 @@ pub fn open_url_in_browser(url: &str) {
     imp::open_url_in_browser(url);
 }
 
+pub fn open_windows_default_apps() {
+    imp::open_windows_default_apps();
+}
+
+pub fn register_windows_integration_with_exts(exts: &[String]) -> Result<()> {
+    imp::register_windows_integration_with_exts(exts)
+}
+
 pub fn register_windows_integration() -> Result<()> {
     imp::register_windows_integration()
 }
 
 pub fn unregister_windows_integration() -> Result<()> {
     imp::unregister_windows_integration()
+}
+
+pub fn check_github_latest_release(repo_api_url: &str) -> Result<ReleaseInfo> {
+    imp::check_github_latest_release(repo_api_url)
 }

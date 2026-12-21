@@ -5,6 +5,7 @@ mod i18n;
 mod icons;
 mod image_loader;
 mod library;
+mod settings;
 mod theme;
 mod ui;
 mod viewer;
