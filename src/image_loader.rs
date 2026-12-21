@@ -66,10 +66,6 @@ impl ImageInfo {
     pub fn megapixels(&self) -> f64 {
         (self.width as f64 * self.height as f64) / 1_000_000.0
     }
-
-    pub fn aspect_ratio_str(&self) -> String {
-        format_aspect_ratio(self.width, self.height)
-    }
 }
 
 pub fn format_aspect_ratio(width: u32, height: u32) -> String {

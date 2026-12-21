@@ -228,11 +228,20 @@ impl SettingsWindow {
     }
 
     fn set_slideshow_interval(&mut self, secs: u64, cx: &mut Context<Self>) {
-        let _ = self.viewer.update(cx, |viewer, cx| {
-            viewer.slideshow_interval_secs = secs.max(1);
-            viewer.persist_config(None);
-            cx.notify();
-        });
+        let viewer = self.viewer.clone();
+        let updated_in_win = self
+            .main_window
+            .update(cx, |_, main_win, cx| {
+                let _ = viewer.update(cx, |v, cx| {
+                    v.set_slideshow_interval(secs, Some(main_win), cx);
+                });
+            })
+            .is_ok();
+        if !updated_in_win {
+            let _ = self.viewer.update(cx, |v, cx| {
+                v.set_slideshow_interval(secs, None, cx);
+            });
+        }
         cx.notify();
     }
 

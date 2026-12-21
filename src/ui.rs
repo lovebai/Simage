@@ -1893,7 +1893,7 @@ fn render_context_menu(
 ) -> impl IntoElement {
     let has_img = viewer.current.is_some();
     let menu_w = 220.0;
-    let estimated_h = if has_img { 500.0 } else { 132.0 };
+    let estimated_h: f32 = if has_img { 500.0 } else { 132.0 };
     let cw = f32::from(canvas_size.width);
     let ch = f32::from(canvas_size.height);
     let max_h = (ch - 16.0).max(120.0);

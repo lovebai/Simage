@@ -159,11 +159,7 @@ mod imp {
         }
     }
 
-    pub fn ensure_com_initialized() {
-    imp::ensure_com_initialized();
-}
-
-pub fn raw_hwnd_from_window(window: &Window) -> Option<isize> {
+    pub fn raw_hwnd_from_window(window: &Window) -> Option<isize> {
         hwnd_from_window(window).map(|h| h.0 as isize)
     }
 

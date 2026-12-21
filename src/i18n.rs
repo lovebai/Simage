@@ -8,12 +8,26 @@ pub enum Language {
 
 impl Language {
     pub fn detect_system() -> Self {
-        if let Ok(lang) = std::env::var("LANG") {
-            if lang.to_ascii_lowercase().starts_with("en") {
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::Globalization::GetUserDefaultUILanguage;
+            let lang_id = unsafe { GetUserDefaultUILanguage() };
+            // Primary language ID 0x04 is LANG_CHINESE
+            if (lang_id & 0x03FF) == 0x04 {
+                return Language::Zh;
+            }
+            return Language::En;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Ok(lang) = std::env::var("LANG") {
+                if lang.to_ascii_lowercase().starts_with("zh") {
+                    return Language::Zh;
+                }
                 return Language::En;
             }
+            Language::En
         }
-        Language::Zh
     }
 
     pub fn toggle(self) -> Self {

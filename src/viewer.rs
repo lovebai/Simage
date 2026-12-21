@@ -279,6 +279,22 @@ impl ImageViewer {
             _thumb_task: None,
         };
 
+        let viewer_weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            if let Some(entity) = viewer_weak.upgrade() {
+                entity.update(cx, |v, cx| {
+                    v.persist_config(Some(window));
+                    if let Some(settings_win) = v.settings_window.take() {
+                        let _ = settings_win.update(cx, |_, win, _| {
+                            win.remove_window();
+                        });
+                    }
+                });
+            }
+            cx.quit();
+            true
+        });
+
         if let Some(path) = initial_path {
             viewer.open_path(&path, Some(window), cx);
         }
@@ -1556,6 +1572,47 @@ impl ImageViewer {
 
     // --- Slideshow ---
 
+    fn start_slideshow_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._slideshow_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let interval = this
+                    .update(cx, |viewer, _| viewer.slideshow_interval_secs.max(1))
+                    .unwrap_or(3);
+                cx.background_executor()
+                    .timer(Duration::from_secs(interval))
+                    .await;
+                let keep_going = this
+                    .update_in(cx, |viewer, window, cx| {
+                        if !viewer.slideshow_active || viewer.library.len() <= 1 {
+                            return false;
+                        }
+                        viewer.next_image(window, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub fn set_slideshow_interval(
+        &mut self,
+        secs: u64,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.slideshow_interval_secs = secs.max(1);
+        self.persist_config(None);
+        if self.slideshow_active {
+            if let Some(win) = window {
+                self.start_slideshow_loop(win, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn toggle_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.len() <= 1 {
             let msg = self.s().toast_need_two_images;
@@ -1566,25 +1623,7 @@ impl ImageViewer {
         if self.slideshow_active {
             let interval = self.slideshow_interval_secs;
             self.show_toast(format!("{} ({}s)", self.s().slideshow, interval), cx);
-            self._slideshow_task = Some(cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_secs(interval))
-                        .await;
-                    let keep_going = this
-                        .update_in(cx, |viewer, window, cx| {
-                            if !viewer.slideshow_active || viewer.library.len() <= 1 {
-                                return false;
-                            }
-                            viewer.next_image(window, cx);
-                            true
-                        })
-                        .unwrap_or(false);
-                    if !keep_going {
-                        break;
-                    }
-                }
-            }));
+            self.start_slideshow_loop(window, cx);
         } else {
             self._slideshow_task = None;
             let msg = self.s().toast_slideshow_stopped;
