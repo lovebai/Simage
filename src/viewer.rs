@@ -138,6 +138,7 @@ pub struct LoadedDisplay {
     pub display_height: u32,
     pub file_meta: FileMetadataInfo,
     pub exif: Option<ExifInfo>,
+    pub is_cropped: bool,
 }
 
 pub struct ImageViewer {
@@ -531,6 +532,21 @@ impl ImageViewer {
             display_height: h,
             file_meta,
             exif,
+            is_cropped: false,
+        }
+    }
+
+    fn drop_loaded_display(
+        &self,
+        disp: LoadedDisplay,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if disp.render_image.id != disp.decoded.render_image.id {
+            cx.drop_image(disp.render_image, window.as_deref_mut());
+        }
+        if disp.is_cropped {
+            cx.drop_image(disp.decoded.render_image, window);
         }
     }
 
@@ -569,9 +585,7 @@ impl ImageViewer {
                 .cloned()
                 .unwrap_or_else(|| (FileMetadataInfo::from_path(&path), None));
             if let Some(prev) = self.current.take() {
-                if prev.render_image.id != prev.decoded.render_image.id {
-                    cx.drop_image(prev.render_image, None);
-                }
+                self.drop_loaded_display(prev, None, cx);
             }
             self.current = Some(self.build_loaded_display(path, decoded, file_meta, exif));
             self.loading_path = None;
@@ -616,9 +630,7 @@ impl ImageViewer {
                             .meta_cache
                             .insert(load_path.clone(), (file_meta.clone(), exif.clone()));
                         if let Some(prev) = viewer.current.take() {
-                            if prev.render_image.id != prev.decoded.render_image.id {
-                                cx.drop_image(prev.render_image, None);
-                            }
+                            viewer.drop_loaded_display(prev, None, cx);
                         }
                         viewer.current = Some(viewer.build_loaded_display(
                             load_path,
@@ -800,6 +812,7 @@ impl ImageViewer {
             if let Some(old_thumb) = self.thumbnails.remove(&path) {
                 cx.drop_image(old_thumb, Some(window));
             }
+            self.meta_cache.remove(&path);
             self.load_image(path, Some(window), cx);
             let msg = self.s().toast_reloaded;
             self.show_toast(msg, cx);
@@ -900,11 +913,16 @@ impl ImageViewer {
         let path = current.path.clone();
         let meta = current.file_meta.clone();
         let exif = current.exif.clone();
+        if let Some(prev) = self.current.take() {
+            self.drop_loaded_display(prev, None, cx);
+        }
         self.transform.reset();
         self.crop_mode = false;
         self.crop_selection = None;
         self.crop_dragging = false;
-        self.current = Some(self.build_loaded_display(path, new_decoded, meta, exif));
+        let mut disp = self.build_loaded_display(path, new_decoded, meta, exif);
+        disp.is_cropped = true;
+        self.current = Some(disp);
         self.pan_offset = Point::default();
         self.zoom_mode = ZoomMode::FitToWindow;
         self.recompute_fit_zoom();
@@ -1299,10 +1317,21 @@ impl ImageViewer {
                 if let Some(old_thumb) = self.thumbnails.remove(&old_path) {
                     cx.drop_image(old_thumb, Some(window));
                 }
+                self.meta_cache.remove(&old_path);
                 if let Some(next_path) = next_opt {
                     self.load_image(next_path, Some(window), cx);
                 } else {
-                    self.current = None;
+                    if let Some(prev) = self.current.take() {
+                        self.drop_loaded_display(prev, Some(window), cx);
+                    }
+                    self.crop_mode = false;
+                    self.crop_selection = None;
+                    self.crop_dragging = false;
+                    self.color_picker_mode = false;
+                    self.picked_color = None;
+                    self.slideshow_active = false;
+                    self._slideshow_task = None;
+                    self.transform.reset();
                     window.set_window_title("Simage");
                 }
                 let msg = self.s().toast_trashed;
@@ -1354,8 +1383,9 @@ impl ImageViewer {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let can_use_original =
-            self.transform.is_identity() && matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "bmp");
+        let can_use_original = !current.is_cropped
+            && self.transform.is_identity()
+            && matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "bmp");
 
         if can_use_original {
             let path = current.path.clone();
