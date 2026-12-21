@@ -57,7 +57,7 @@ mod imp {
         DeleteDC, DeleteObject, GetDIBits, GetMonitorInfoW, GetObjectW, HGDIOBJ,
         MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -77,6 +77,33 @@ mod imp {
         WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
     use windows_core::{BOOL, PCWSTR};
+
+    struct ComGuard {
+        initialized: bool,
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.initialized {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    thread_local! {
+        static COM_GUARD: ComGuard = unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            ComGuard {
+                initialized: hr.is_ok(),
+            }
+        };
+    }
+
+    pub fn ensure_com_initialized() {
+        COM_GUARD.with(|_| {});
+    }
 
     fn hwnd_from_window(window: &Window) -> Option<HWND> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -132,7 +159,11 @@ mod imp {
         }
     }
 
-    pub fn raw_hwnd_from_window(window: &Window) -> Option<isize> {
+    pub fn ensure_com_initialized() {
+    imp::ensure_com_initialized();
+}
+
+pub fn raw_hwnd_from_window(window: &Window) -> Option<isize> {
         hwnd_from_window(window).map(|h| h.0 as isize)
     }
 
@@ -630,7 +661,7 @@ mod imp {
             .collect();
 
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            ensure_com_initialized();
             let factory: IShellItemImageFactory =
                 SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
             let hbmp = factory
@@ -733,6 +764,7 @@ mod imp {
 mod imp {
     use anyhow::Result;
     use gpui::Window;
+    pub fn ensure_com_initialized() {}
     pub fn raw_hwnd_from_window(_window: &Window) -> Option<isize> {
         None
     }
@@ -787,6 +819,10 @@ mod imp {
     pub fn check_github_latest_release(_repo_api_url: &str) -> Result<super::ReleaseInfo> {
         Err(anyhow::anyhow!("Not implemented on this platform"))
     }
+}
+
+pub fn ensure_com_initialized() {
+    imp::ensure_com_initialized();
 }
 
 pub fn raw_hwnd_from_window(window: &Window) -> Option<isize> {

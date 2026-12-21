@@ -651,18 +651,31 @@ fn linear_to_srgb(v: f32) -> u8 {
     (s.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+fn read_exif_orientation(path: &Path) -> image::metadata::Orientation {
+    let Ok(file) = File::open(path) else {
+        return image::metadata::Orientation::NoTransforms;
+    };
+    let mut reader = BufReader::new(file);
+    let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) else {
+        return image::metadata::Orientation::NoTransforms;
+    };
+    exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .and_then(|v| u8::try_from(v).ok())
+        .and_then(image::metadata::Orientation::from_exif)
+        .unwrap_or(image::metadata::Orientation::NoTransforms)
+}
+
 /// Native Windows Imaging Component (WIC) decoder — supports HEIC, HEIF, AVIF, RAW, JXR via OS codecs.
 #[cfg(target_os = "windows")]
 fn decode_via_wic(path: &Path, format_name: &str) -> Result<DecodedImage> {
     use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Graphics::Imaging::{
         CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
         WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
     };
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-    };
-    use windows::Win32::Foundation::GENERIC_READ;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows_core::PCWSTR;
 
     let wide_path: Vec<u16> = path
@@ -671,8 +684,8 @@ fn decode_via_wic(path: &Path, format_name: &str) -> Result<DecodedImage> {
         .chain(std::iter::once(0))
         .collect();
 
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let bgra = unsafe {
+        crate::win_ext::ensure_com_initialized();
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = factory.CreateDecoderFromFilename(
@@ -708,14 +721,24 @@ fn decode_via_wic(path: &Path, format_name: &str) -> Result<DecodedImage> {
         let mut pixels = vec![0u8; buf_len];
         converter.CopyPixels(std::ptr::null(), stride, &mut pixels)?;
 
-        let bgra = RgbaImage::from_raw(width, height, pixels)
-            .ok_or_else(|| anyhow!("Failed to construct RgbaImage from WIC buffer"))?;
-        Ok(DecodedImage::from_single_bgra(
-            bgra,
-            format_name.to_string(),
-            "BGRA8 (WIC)".to_string(),
-        ))
-    }
+        RgbaImage::from_raw(width, height, pixels)
+            .ok_or_else(|| anyhow!("Failed to construct RgbaImage from WIC buffer"))?
+    };
+
+    let orientation = read_exif_orientation(path);
+    let bgra = if orientation != image::metadata::Orientation::NoTransforms {
+        let mut dyn_img = DynamicImage::ImageRgba8(bgra);
+        dyn_img.apply_orientation(orientation);
+        dyn_img.into_rgba8()
+    } else {
+        bgra
+    };
+
+    Ok(DecodedImage::from_single_bgra(
+        bgra,
+        format_name.to_string(),
+        "BGRA8 (WIC)".to_string(),
+    ))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -727,13 +750,18 @@ fn decode_via_wic(_path: &Path, _format_name: &str) -> Result<DecodedImage> {
 fn decode_via_external_cli(path: &Path, format_name: &str) -> Result<DecodedImage> {
     use std::process::Command;
 
+    #[cfg(target_os = "windows")]
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
     // Try ImageMagick `magick`
-    if let Ok(output) = Command::new("magick")
-        .arg(path)
-        .arg("-auto-orient")
-        .arg("png:-")
-        .output()
+    let mut magick_cmd = Command::new("magick");
+    magick_cmd.arg(path).arg("-auto-orient").arg("png:-");
+    #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        magick_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Ok(output) = magick_cmd.output() {
         if output.status.success() && !output.stdout.is_empty() {
             if let Ok(dyn_img) = image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
             {
@@ -747,12 +775,17 @@ fn decode_via_external_cli(path: &Path, format_name: &str) -> Result<DecodedImag
     }
 
     // Try `ffmpeg`
-    if let Ok(output) = Command::new("ffmpeg")
+    let mut ffmpeg_cmd = Command::new("ffmpeg");
+    ffmpeg_cmd
         .args(["-v", "error", "-i"])
         .arg(path)
-        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
-        .output()
+        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);
+    #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        ffmpeg_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Ok(output) = ffmpeg_cmd.output() {
         if output.status.success() && !output.stdout.is_empty() {
             if let Ok(dyn_img) = image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
             {
