@@ -9,10 +9,11 @@ use gpui::{
     rgba, size, svg,
 };
 
-const TOOLBAR_HEIGHT: f32 = 44.0;
-const GALLERY_HEIGHT: f32 = 96.0;
-const STATUSBAR_HEIGHT: f32 = 28.0;
-const INFO_PANEL_WIDTH: f32 = 280.0;
+pub const TOOLBAR_HEIGHT: f32 = 44.0;
+pub const GALLERY_HEIGHT: f32 = 96.0;
+pub const STATUSBAR_HEIGHT: f32 = 28.0;
+pub const INFO_PANEL_WIDTH: f32 = 280.0;
+pub const CANVAS_FIT_PADDING: f32 = 28.0;
 
 pub fn render_viewer(
     viewer: &mut ImageViewer,
@@ -238,12 +239,14 @@ fn render_toolbar(
     let zoom_pct = format!("{:.0}%", effective_zoom * 100.0);
 
     div()
+        .id("simage-toolbar")
         .h(px(TOOLBAR_HEIGHT))
         .w_full()
         .px(px(8.0))
         .bg(theme.toolbar_bg)
         .border_b_1()
         .border_color(theme.border)
+        .overflow_x_scroll()
         .flex()
         .flex_row()
         .items_center()
@@ -252,6 +255,7 @@ fn render_toolbar(
         // Left & Center controls
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -462,6 +466,7 @@ fn render_toolbar(
         // Right controls
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .flex_row()
                 .items_center()
@@ -1049,7 +1054,14 @@ fn render_canvas_content(
                                 .text_xs()
                                 .text_color(theme.accent)
                                 .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, _| this.open_github_repo())),
+                                .on_click(cx.listener(|this, _, _, _| this.open_github_repo()))
+                                .child(
+                                    svg()
+                                        .path("icons/github.svg")
+                                        .size(px(14.0))
+                                        .text_color(theme.accent),
+                                )
+                                .child(s.github_repo),
                         ),
                 ),
         )
@@ -1879,14 +1891,17 @@ fn render_context_menu(
     s: Strings,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
+    let has_img = viewer.current.is_some();
     let menu_w = 220.0;
-    let menu_h = 370.0;
+    let estimated_h = if has_img { 500.0 } else { 132.0 };
     let cw = f32::from(canvas_size.width);
     let ch = f32::from(canvas_size.height);
+    let max_h = (ch - 16.0).max(120.0);
+    let effective_h = estimated_h.min(max_h);
     let left = f32::from(pos.x).min((cw - menu_w - 8.0).max(4.0)).max(4.0);
-    let top = f32::from(pos.y).min((ch - menu_h - 8.0).max(4.0)).max(4.0);
-
-    let has_img = viewer.current.is_some();
+    let top = f32::from(pos.y)
+        .min((ch - effective_h - 8.0).max(4.0))
+        .max(4.0);
 
     div()
         .id("canvas-context-menu")
@@ -1894,6 +1909,8 @@ fn render_context_menu(
         .left(px(left))
         .top(px(top))
         .w(px(menu_w))
+        .max_h(px(max_h))
+        .overflow_y_scroll()
         .p(px(5.0))
         .rounded(px(8.0))
         .bg(theme.panel_bg)

@@ -1015,7 +1015,11 @@ impl ImageViewer {
         };
         let img_w = current.display_width.max(1) as f32;
         let img_h = current.display_height.max(1) as f32;
-        let pad = if self.frameless_mode { 0.0 } else { 28.0 };
+        let pad = if self.frameless_mode {
+            0.0
+        } else {
+            crate::ui::CANVAS_FIT_PADDING
+        };
         let avail_w = (f32::from(canvas_size.width) - pad).max(64.0);
         let avail_h = (f32::from(canvas_size.height) - pad).max(64.0);
         let scale = (avail_w / img_w).min(avail_h / img_h);
@@ -1124,22 +1128,30 @@ impl ImageViewer {
         let img_h = (current.display_height as f32) * scale_for_fit;
 
         let toolbar_h = if self.show_toolbar && !self.frameless_mode {
-            44.0
+            crate::ui::TOOLBAR_HEIGHT
         } else {
             0.0
         };
         let gallery_h = if self.show_gallery && !self.frameless_mode && !self.library.is_empty() {
-            96.0
+            crate::ui::GALLERY_HEIGHT
         } else {
             0.0
         };
-        let status_h = if !self.frameless_mode { 28.0 } else { 0.0 };
+        let status_h = if !self.frameless_mode {
+            crate::ui::STATUSBAR_HEIGHT
+        } else {
+            0.0
+        };
         let info_w = if self.show_info && !self.frameless_mode {
-            280.0
+            crate::ui::INFO_PANEL_WIDTH
         } else {
             0.0
         };
-        let pad = if self.frameless_mode { 0.0 } else { 28.0 };
+        let pad = if self.frameless_mode {
+            0.0
+        } else {
+            crate::ui::CANVAS_FIT_PADDING
+        };
 
         let chrome_w = info_w + pad;
         let chrome_h = toolbar_h + gallery_h + status_h + pad;
