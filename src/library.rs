@@ -289,29 +289,74 @@ impl ImageLibrary {
     }
 
     fn scan_directory(&mut self, dir: &Path, target_file: Option<&Path>) -> Option<PathBuf> {
-        let entries: Vec<PathBuf> = fs::read_dir(dir)
+        let sort_by = self.sort_by;
+        let desc = self.sort_order == SortOrder::Desc;
+
+        // Collect entries and reuse DirEntry::metadata() (avoids redundant stat syscalls on Windows)
+        let mut keyed: Vec<(PathBuf, SystemTime, u64)> = fs::read_dir(dir)
             .ok()?
             .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && is_supported_image(p))
+            .filter_map(|entry| {
+                let path = entry.path();
+                if !is_supported_image(&path) {
+                    return None;
+                }
+                let meta = entry.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                let size = meta.len();
+                Some((path, mtime, size))
+            })
             .collect();
 
+        keyed.sort_by(|a, b| {
+            let ord = match sort_by {
+                SortBy::Name => {
+                    let an = a.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    let bn = b.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    natord::compare_ignore_case(an, bn)
+                }
+                SortBy::Modified => a.1.cmp(&b.1).then_with(|| {
+                    let an = a.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    let bn = b.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    natord::compare_ignore_case(an, bn)
+                }),
+                SortBy::Size => a.2.cmp(&b.2).then_with(|| {
+                    let an = a.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    let bn = b.0.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+                    natord::compare_ignore_case(an, bn)
+                }),
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+
         self.current_dir = Some(dir.to_path_buf());
-        self.files = entries;
-        self.sort_files();
+        self.files = keyed.into_iter().map(|(p, _, _)| p).collect();
 
         if self.files.is_empty() {
             self.current_index = None;
             return None;
         }
 
+        // All entries are in the same directory; match by filename in O(N) without O(N) canonicalize syscalls
         let index = if let Some(target) = target_file {
-            let target_canon = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+            let target_name = target.file_name();
             self.files
                 .iter()
-                .position(|p| {
-                    let p_canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                    p_canon == target_canon
+                .position(|p| match (p.file_name(), target_name) {
+                    (Some(a), Some(b)) => {
+                        #[cfg(target_os = "windows")]
+                        {
+                            a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            a == b
+                        }
+                    }
+                    _ => p == target,
                 })
                 .unwrap_or(0)
         } else {
