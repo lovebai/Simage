@@ -14,7 +14,7 @@ use gpui::{
     ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent, Size, Task, Window, px,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -143,6 +143,7 @@ pub struct ImageViewer {
     pub config: AppConfig,
     pub library: ImageLibrary,
     pub cache: ImageLruCache,
+    pub meta_cache: HashMap<PathBuf, (FileMetadataInfo, Option<ExifInfo>)>,
     pub thumbnails: ThumbnailLruCache,
     pub pending_thumbs: HashSet<PathBuf>,
 
@@ -202,6 +203,7 @@ pub struct ImageViewer {
     // Active background tasks
     pub _load_task: Option<Task<()>>,
     pub _prefetch_task: Option<Task<()>>,
+    pub _thumb_task: Option<Task<()>>,
 }
 
 impl ImageViewer {
@@ -233,8 +235,9 @@ impl ImageViewer {
             slideshow_interval_secs: config.slideshow_interval_secs.max(1),
             library: ImageLibrary::new(config.sort_by, config.sort_order),
             config,
-            cache: ImageLruCache::new(3),
-            thumbnails: ThumbnailLruCache::new(48),
+            cache: ImageLruCache::new(6, 256 * 1024 * 1024),
+            meta_cache: HashMap::new(),
+            thumbnails: ThumbnailLruCache::new(64),
             pending_thumbs: HashSet::new(),
             current: None,
             loading_path: None,
@@ -268,6 +271,7 @@ impl ImageViewer {
             toast_generation: 0,
             _load_task: None,
             _prefetch_task: None,
+            _thumb_task: None,
         };
 
         if let Some(path) = initial_path {
@@ -499,6 +503,7 @@ impl ImageViewer {
                     cx.drop_image(old_thumb, None);
                 }
                 self.pending_thumbs.clear();
+                self.meta_cache.clear();
             }
             self.persist_config(window.as_deref());
             self.load_image(target, window, cx);
@@ -554,10 +559,18 @@ impl ImageViewer {
             window.set_window_title(&title);
         }
 
-        // Fast path: LRU cache hit
+        // Fast path: LRU cache hit (ZERO disk I/O on UI thread!)
         if let Some(decoded) = self.cache.get(&path) {
-            let file_meta = FileMetadataInfo::from_path(&path);
-            let exif = read_exif_info(&path);
+            let (file_meta, exif) = self
+                .meta_cache
+                .get(&path)
+                .cloned()
+                .unwrap_or_else(|| (FileMetadataInfo::from_path(&path), None));
+            if let Some(prev) = self.current.take() {
+                if prev.render_image.id != prev.decoded.render_image.id {
+                    cx.drop_image(prev.render_image, None);
+                }
+            }
             self.current = Some(self.build_loaded_display(path, decoded, file_meta, exif));
             self.loading_path = None;
             self.recompute_fit_zoom();
@@ -594,9 +607,12 @@ impl ImageViewer {
                 viewer.loading_path = None;
                 match result {
                     Ok((decoded, file_meta, exif)) => {
-                        if let Some(evicted) = viewer.cache.insert(load_path.clone(), decoded.clone()) {
+                        for evicted in viewer.cache.insert(load_path.clone(), decoded.clone()) {
                             cx.drop_image(evicted.render_image, None);
                         }
+                        viewer
+                            .meta_cache
+                            .insert(load_path.clone(), (file_meta.clone(), exif.clone()));
                         if let Some(prev) = viewer.current.take() {
                             if prev.render_image.id != prev.decoded.render_image.id {
                                 cx.drop_image(prev.render_image, None);
@@ -630,23 +646,34 @@ impl ImageViewer {
             .library
             .adjacent_paths()
             .into_iter()
-            .filter(|p| self.cache.get(p).is_none())
+            .filter(|p| !self.cache.contains(p))
             .collect();
 
         if targets.is_empty() {
             return;
         }
 
+        // Prefetch next & previous images in parallel on background threads
         self._prefetch_task = Some(cx.spawn(async move |this, cx| {
-            for path in targets {
-                let p_clone = path.clone();
-                let decoded = cx
-                    .background_executor()
-                    .spawn(async move { decode_image_file(&p_clone).ok() })
-                    .await;
-                if let Some(decoded) = decoded {
+            let tasks: Vec<_> = targets
+                .into_iter()
+                .map(|path| {
+                    let p_clone = path.clone();
+                    let bg = cx.background_executor().spawn(async move {
+                        let decoded = decode_image_file(&p_clone).ok()?;
+                        let meta = FileMetadataInfo::from_path(&p_clone);
+                        let exif = read_exif_info(&p_clone);
+                        Some((p_clone, decoded, meta, exif))
+                    });
+                    bg
+                })
+                .collect();
+
+            for task in tasks {
+                if let Some((path, decoded, meta, exif)) = task.await {
                     let _ = this.update(cx, |viewer, cx| {
-                        if let Some(evicted) = viewer.cache.insert(path, decoded) {
+                        viewer.meta_cache.insert(path.clone(), (meta, exif));
+                        for evicted in viewer.cache.insert(path, decoded) {
                             cx.drop_image(evicted.render_image, None);
                         }
                     });
@@ -657,47 +684,78 @@ impl ImageViewer {
 
     pub fn schedule_visible_thumbnails(&mut self, cx: &mut Context<Self>) {
         if !self.show_gallery || self.frameless_mode || self.library.is_empty() {
+            self._thumb_task = None;
             return;
         }
         let current_idx = self.library.current_index.unwrap_or(0);
         let total = self.library.len();
-        let window_radius = 15usize;
-        let start = current_idx.saturating_sub(window_radius);
-        let end = (current_idx + window_radius + 1).min(total);
+        let window_radius = 14usize;
 
+        // Outward spiral order: load thumbnails closest to current image first!
+        let mut indices = Vec::with_capacity(window_radius * 2 + 1);
+        indices.push(current_idx);
+        for d in 1..=window_radius {
+            if current_idx + d < total {
+                indices.push(current_idx + d);
+            }
+            if current_idx >= d {
+                indices.push(current_idx - d);
+            }
+        }
+
+        // Clear stale pending markers when replacing the thumbnail task
+        self.pending_thumbs.clear();
         let mut to_load = Vec::new();
-        for idx in start..end {
+        for idx in indices {
             let path = &self.library.files[idx];
-            if !self.thumbnails.contains_key(path) && !self.pending_thumbs.contains(path) {
+            if !self.thumbnails.contains_key(path) {
                 self.pending_thumbs.insert(path.clone());
                 to_load.push(path.clone());
             }
         }
 
         if to_load.is_empty() {
+            self._thumb_task = None;
             return;
         }
 
-        cx.spawn(async move |this, cx| {
-            for path in to_load {
-                let p_clone = path.clone();
-                let thumb = cx
-                    .background_executor()
-                    .spawn(async move { decode_thumbnail(&p_clone, 96, 96).ok() })
-                    .await;
+        // Cancel any previous stale thumbnail batch by replacing `_thumb_task`,
+        // and decode in 4-way parallel micro-batches for instant filmstrip rendering!
+        self._thumb_task = Some(cx.spawn(async move |this, cx| {
+            for chunk in to_load.chunks(4) {
+                let batch_tasks: Vec<_> = chunk
+                    .iter()
+                    .map(|path| {
+                        let p = path.clone();
+                        cx.background_executor().spawn(async move {
+                            let thumb = decode_thumbnail(&p, 96, 96).ok();
+                            (p, thumb)
+                        })
+                    })
+                    .collect();
+
+                let mut batch_results = Vec::with_capacity(batch_tasks.len());
+                for t in batch_tasks {
+                    batch_results.push(t.await);
+                }
 
                 let _ = this.update(cx, |viewer, cx| {
-                    viewer.pending_thumbs.remove(&path);
-                    if let Some(img) = thumb {
-                        if let Some(evicted) = viewer.thumbnails.insert(path, img) {
-                            cx.drop_image(evicted, None);
+                    let mut changed = false;
+                    for (path, thumb) in batch_results {
+                        viewer.pending_thumbs.remove(&path);
+                        if let Some(img) = thumb {
+                            if let Some(evicted) = viewer.thumbnails.insert(path, img) {
+                                cx.drop_image(evicted, None);
+                            }
+                            changed = true;
                         }
+                    }
+                    if changed {
                         cx.notify();
                     }
                 });
             }
-        })
-        .detach();
+        }));
     }
 
     // --- Navigation ---

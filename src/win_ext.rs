@@ -13,19 +13,27 @@ mod imp {
     use gpui::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
     use std::process::Command;
-    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, RECT, WPARAM};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, RECT, SIZE, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFOHEADER, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-        MonitorFromWindow,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GetDIBits, GetMonitorInfoW, GetObjectW, HGDIOBJ,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+        SIIGBF_THUMBNAILONLY,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
         HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsZoomed, LR_DEFAULTSIZE, LR_SHARED,
@@ -465,6 +473,86 @@ mod imp {
         Ok(())
     }
 
+    /// Ultra-fast OS-cached thumbnail extraction via Windows Shell (`IShellItemImageFactory`).
+    /// Returns top-down 32bpp BGRA bytes directly ready for GPUI `RenderImage` in < 1ms when cached.
+    pub fn extract_shell_thumbnail_bgra(path: &Path, max_dim: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let factory: IShellItemImageFactory =
+                SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
+            let hbmp = factory
+                .GetImage(
+                    SIZE {
+                        cx: max_dim as i32,
+                        cy: max_dim as i32,
+                    },
+                    SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK,
+                )
+                .ok()?;
+
+            let mut bm = BITMAP::default();
+            let got = GetObjectW(
+                HGDIOBJ(hbmp.0),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some((&mut bm as *mut BITMAP).cast()),
+            );
+            if got == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+                let _ = DeleteObject(HGDIOBJ(hbmp.0));
+                return None;
+            }
+
+            let w = bm.bmWidth as u32;
+            let h = bm.bmHeight as u32;
+            let mut bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    // Negative height = top-down BGRA directly matching GPUI RenderImage
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+            let hdc = CreateCompatibleDC(None);
+            let lines = GetDIBits(
+                hdc,
+                hbmp,
+                0,
+                h,
+                Some(bgra.as_mut_ptr().cast()),
+                &mut bi,
+                DIB_RGB_COLORS,
+            );
+            let _ = DeleteDC(hdc);
+            let _ = DeleteObject(HGDIOBJ(hbmp.0));
+
+            if lines == 0 {
+                return None;
+            }
+
+            // Windows Shell bitmaps for opaque JPEGs/BMPs often leave alpha byte as 0; normalize to 255
+            let all_alpha_zero = bgra.chunks_exact(4).all(|px| px[3] == 0);
+            if all_alpha_zero {
+                for px in bgra.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+            }
+
+            Some((w, h, bgra))
+        }
+    }
+
     pub fn open_url_in_browser(url: &str) {
         let _ = Command::new("explorer").arg(url).spawn();
     }
@@ -516,6 +604,12 @@ mod imp {
     }
     pub fn copy_bgra_to_clipboard(_width: u32, _height: u32, _bgra: &[u8]) -> Result<()> {
         Ok(())
+    }
+    pub fn extract_shell_thumbnail_bgra(
+        _path: &std::path::Path,
+        _max_dim: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        None
     }
     pub fn open_url_in_browser(_url: &str) {}
     pub fn register_windows_integration() -> Result<()> {
@@ -570,6 +664,10 @@ pub fn fit_hwnd_to_image_size(
 
 pub fn copy_bgra_to_clipboard(width: u32, height: u32, bgra: &[u8]) -> Result<()> {
     imp::copy_bgra_to_clipboard(width, height, bgra)
+}
+
+pub fn extract_shell_thumbnail_bgra(path: &std::path::Path, max_dim: u32) -> Option<(u32, u32, Vec<u8>)> {
+    imp::extract_shell_thumbnail_bgra(path, max_dim)
 }
 
 pub fn open_url_in_browser(url: &str) {

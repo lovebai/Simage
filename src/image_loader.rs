@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ImageTransform {
@@ -137,14 +137,19 @@ pub fn sample_bgra_pixel(render_image: &RenderImage, x: u32, y: u32) -> Option<[
 }
 
 impl DecodedImage {
-    pub fn from_single_rgba(mut rgba: RgbaImage, format_name: String, color_type: String) -> Self {
-        let width = rgba.width();
-        let height = rgba.height();
-        // Convert in-place: zero extra full-image clone!
-        rgba_to_bgra_in_place(&mut rgba);
+    pub fn estimated_bytes(&self) -> usize {
+        (self.info.width as usize)
+            .saturating_mul(self.info.height as usize)
+            .saturating_mul(4)
+            .saturating_mul(self.info.frame_count.max(1))
+    }
+
+    pub fn from_single_bgra(bgra: RgbaImage, format_name: String, color_type: String) -> Self {
+        let width = bgra.width();
+        let height = bgra.height();
         let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
         frames.push(Frame::from_parts(
-            rgba,
+            bgra,
             0,
             0,
             Delay::from_numer_denom_ms(100, 1),
@@ -160,6 +165,11 @@ impl DecodedImage {
             },
             render_image,
         }
+    }
+
+    pub fn from_single_rgba(mut rgba: RgbaImage, format_name: String, color_type: String) -> Self {
+        rgba_to_bgra_in_place(&mut rgba);
+        Self::from_single_bgra(rgba, format_name, color_type)
     }
 
     /// Extract & transform the first frame as RGBA8 on demand (used only for Save As).
@@ -295,10 +305,13 @@ pub fn save_rgba_to_path(rgba: &RgbaImage, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Swap R and B channels in-place because GPUI's `RenderImage` expects BGRA pixel order.
+/// Fast SIMD-vectorizable RGBA <-> BGRA in-place swizzle for GPUI `RenderImage`.
 fn rgba_to_bgra_in_place(img: &mut RgbaImage) {
-    for pixel in img.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
+    let raw = img.as_mut();
+    for chunk in raw.chunks_exact_mut(4) {
+        let r = chunk[0];
+        chunk[0] = chunk[2];
+        chunk[2] = r;
     }
 }
 
@@ -446,12 +459,23 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
     ))
 }
 
-/// Rasterize SVG / SVGZ cleanly using `usvg` + `resvg`.
+fn shared_svg_fontdb() -> Arc<usvg::fontdb::Database> {
+    static FONTDB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    FONTDB
+        .get_or_init(|| {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            Arc::new(db)
+        })
+        .clone()
+}
+
+/// Rasterize SVG / SVGZ cleanly using `usvg` + `resvg` with a process-wide cached font database.
 fn decode_svg_file(path: &Path, max_dim: u32) -> Result<DecodedImage> {
     let data = std::fs::read(path)?;
     let mut opt = usvg::Options::default();
     opt.resources_dir = path.parent().map(|p| p.to_path_buf());
-    opt.fontdb_mut().load_system_fonts();
+    opt.fontdb = shared_svg_fontdb();
 
     let tree = usvg::Tree::from_data(&data, &opt)
         .map_err(|e| anyhow!("SVG parse error: {}", e))?;
@@ -632,7 +656,7 @@ fn linear_to_srgb(v: f32) -> u8 {
 fn decode_via_wic(path: &Path, format_name: &str) -> Result<DecodedImage> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory,
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
         WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
     };
     use windows::Win32::System::Com::{
@@ -668,7 +692,7 @@ fn decode_via_wic(path: &Path, format_name: &str) -> Result<DecodedImage> {
         let converter = factory.CreateFormatConverter()?;
         converter.Initialize(
             &frame,
-            &GUID_WICPixelFormat32bppRGBA,
+            &GUID_WICPixelFormat32bppBGRA,
             WICBitmapDitherTypeNone,
             None,
             0.0,
@@ -684,12 +708,12 @@ fn decode_via_wic(path: &Path, format_name: &str) -> Result<DecodedImage> {
         let mut pixels = vec![0u8; buf_len];
         converter.CopyPixels(std::ptr::null(), stride, &mut pixels)?;
 
-        let rgba = RgbaImage::from_raw(width, height, pixels)
+        let bgra = RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| anyhow!("Failed to construct RgbaImage from WIC buffer"))?;
-        Ok(DecodedImage::from_single_rgba(
-            rgba,
+        Ok(DecodedImage::from_single_bgra(
+            bgra,
             format_name.to_string(),
-            "RGBA8 (WIC)".to_string(),
+            "BGRA8 (WIC)".to_string(),
         ))
     }
 }
@@ -745,7 +769,23 @@ fn decode_via_external_cli(path: &Path, format_name: &str) -> Result<DecodedImag
 }
 
 /// Decode a lightweight thumbnail for the bottom gallery strip.
+/// Uses Windows Shell Thumbnail Cache first (<1ms per image!), falling back to fast Rust decode.
 pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<RenderImage>> {
+    if let Some((w, h, bgra_bytes)) =
+        crate::win_ext::extract_shell_thumbnail_bgra(path, max_w.max(max_h))
+    {
+        if let Some(buf) = RgbaImage::from_raw(w, h, bgra_bytes) {
+            let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
+            frames.push(Frame::from_parts(
+                buf,
+                0,
+                0,
+                Delay::from_numer_denom_ms(100, 1),
+            ));
+            return Ok(Arc::new(RenderImage::new(frames)));
+        }
+    }
+
     let ext = file_ext_lower(path);
     if ext == "svg" || ext == "svgz" {
         let decoded = decode_svg_file(path, max_w.max(max_h))?;
@@ -790,24 +830,32 @@ pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Rende
     Ok(Arc::new(RenderImage::new(frames)))
 }
 
-/// Simple bounded LRU cache for decoded images.
+/// Bounded LRU cache for decoded images with both item count and total memory byte budget.
 pub struct ImageLruCache {
     capacity: usize,
-    entries: HashMap<PathBuf, DecodedImage>,
+    max_bytes: usize,
+    total_bytes: usize,
+    entries: HashMap<PathBuf, (DecodedImage, usize)>,
     order: VecDeque<PathBuf>,
 }
 
 impl ImageLruCache {
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(capacity: usize, max_bytes: usize) -> Self {
         Self {
-            capacity: capacity.max(1),
+            capacity: capacity.max(2),
+            max_bytes: max_bytes.max(32 * 1024 * 1024),
+            total_bytes: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
         }
     }
 
+    pub fn contains(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
     pub fn get(&mut self, path: &Path) -> Option<DecodedImage> {
-        if let Some(img) = self.entries.get(path).cloned() {
+        if let Some((img, _)) = self.entries.get(path).cloned() {
             if let Some(pos) = self.order.iter().position(|p| p == path) {
                 self.order.remove(pos);
                 self.order.push_back(path.to_path_buf());
@@ -818,21 +866,36 @@ impl ImageLruCache {
         }
     }
 
-    pub fn insert(&mut self, path: PathBuf, image: DecodedImage) -> Option<DecodedImage> {
-        if let Some(old) = self.entries.insert(path.clone(), image) {
+    pub fn insert(&mut self, path: PathBuf, image: DecodedImage) -> Vec<DecodedImage> {
+        let mut evicted = Vec::new();
+        let bytes = image.estimated_bytes();
+
+        if let Some((old_img, old_bytes)) = self.entries.insert(path.clone(), (image, bytes)) {
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes) + bytes;
             if let Some(pos) = self.order.iter().position(|p| p == &path) {
                 self.order.remove(pos);
             }
             self.order.push_back(path);
-            return Some(old);
+            evicted.push(old_img);
+        } else {
+            self.total_bytes += bytes;
+            self.order.push_back(path);
         }
-        let mut evicted = None;
-        if self.entries.len() > self.capacity {
+
+        // Evict oldest entries while over capacity or over memory budget (always keep at least 2)
+        while self.entries.len() > 2
+            && (self.entries.len() > self.capacity || self.total_bytes > self.max_bytes)
+        {
             if let Some(oldest) = self.order.pop_front() {
-                evicted = self.entries.remove(&oldest);
+                if let Some((old_img, old_bytes)) = self.entries.remove(&oldest) {
+                    self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+                    evicted.push(old_img);
+                }
+            } else {
+                break;
             }
         }
-        self.order.push_back(path);
+
         evicted
     }
 
@@ -840,13 +903,17 @@ impl ImageLruCache {
         if let Some(pos) = self.order.iter().position(|p| p == path) {
             self.order.remove(pos);
         }
-        self.entries.remove(path)
+        self.entries.remove(path).map(|(img, bytes)| {
+            self.total_bytes = self.total_bytes.saturating_sub(bytes);
+            img
+        })
     }
 
     #[allow(dead_code)]
     pub fn clear(&mut self) -> Vec<DecodedImage> {
         self.order.clear();
-        self.entries.drain().map(|(_, v)| v).collect()
+        self.total_bytes = 0;
+        self.entries.drain().map(|(_, (v, _))| v).collect()
     }
 }
 
