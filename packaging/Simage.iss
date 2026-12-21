@@ -1,6 +1,6 @@
 ; Inno Setup script for Simage (Windows x64 Installer with Context Menu & File Associations)
 #define MyAppName "Simage"
-#define MyAppVersion "0.2.0"
+#define MyAppVersion "0.3.0"
 #define MyAppPublisher "Simage"
 #define MyAppExeName "simage.exe"
 

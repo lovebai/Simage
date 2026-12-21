@@ -479,9 +479,13 @@ mod imp {
             "/f",
         ])?;
 
-        // Clear previous FileAssociations before writing the selected set
+        // Clear previous FileAssociations & OpenWithProgids before writing the selected set
         let fa_key = format!(r"{}\FileAssociations", cap_base);
         let _ = run_reg(&["delete", &fa_key, "/f"]);
+        for default_ext in crate::config::DEFAULT_ASSOCIATED_EXTENSIONS {
+            let owp_key = format!(r"HKCU\Software\Classes\{}\OpenWithProgids", default_ext);
+            let _ = run_reg(&["delete", &owp_key, "/v", "Simage.Image", "/f"]);
+        }
 
         for raw_ext in exts {
             let ext = if raw_ext.starts_with('.') {
@@ -499,6 +503,10 @@ mod imp {
 
     /// Remove per-user HKCU file association entries.
     pub fn unregister_file_associations() -> Result<()> {
+        for default_ext in crate::config::DEFAULT_ASSOCIATED_EXTENSIONS {
+            let owp_key = format!(r"HKCU\Software\Classes\{}\OpenWithProgids", default_ext);
+            let _ = run_reg(&["delete", &owp_key, "/v", "Simage.Image", "/f"]);
+        }
         for key in [
             r"HKCU\Software\Classes\Simage.Image",
             r"HKCU\Software\Classes\Applications\simage.exe",

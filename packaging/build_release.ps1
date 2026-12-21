@@ -2,7 +2,7 @@
 $ErrorActionPreference = "Stop"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$version = "0.2.0"
+$version = "0.3.0"
 $distDir = Join-Path $repoRoot "dist\Simage-v$version-win64"
 $zipPath = Join-Path $repoRoot "dist\Simage-v$version-win64.zip"
 
