@@ -7,17 +7,33 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.0)"
+        description: "Release tag (e.g. v0.3.4)"
         required: true
-        default: "v0.3.0"
+        default: "v0.3.4"
 
 permissions:
   contents: write
 
 jobs:
   build-windows:
-    name: Build & Release (Windows x64)
-    runs-on: windows-latest
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch_suffix: win64
+            vcpkg_triplet: x64-windows
+            crt_arch: x64
+          - name: Windows ARM64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch_suffix: win-arm64
+            vcpkg_triplet: arm64-windows
+            crt_arch: arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,24 +55,43 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: Build Simage (Release)
         shell: pwsh
         run: |
-          cargo build --release
+          cargo build --release --target ${{ matrix.target }}
 
       - name: Build lightweight HEIF codec DLL bundle (libheif + libde265 + MSVC CRT)
         shell: pwsh
         run: |
+          $triplet = "${{ matrix.vcpkg_triplet }}"
+          $crtArch = "${{ matrix.crt_arch }}"
+          $archSuffix = "${{ matrix.arch_suffix }}"
+
           $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $vcpkgRoot -or -not (Test-Path "$vcpkgRoot\vcpkg.exe")) {
+            if (Test-Path "C:\vcpkg\vcpkg.exe") {
+              $vcpkgRoot = "C:\vcpkg"
+            } else {
+              $vcpkgCmd = Get-Command vcpkg.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+              if ($vcpkgCmd) {
+                $vcpkgRoot = Split-Path -Parent $vcpkgCmd
+              }
+            }
+          }
+
           if ($vcpkgRoot -and (Test-Path "$vcpkgRoot\vcpkg.exe")) {
-            Write-Host "Installing libheif[core,libde265]:x64-windows via vcpkg..."
-            & "$vcpkgRoot\vcpkg.exe" install "libheif[core,libde265]:x64-windows"
+            Write-Host "Installing libheif[core,libde265]:$triplet via vcpkg ($vcpkgRoot)..."
+            & "$vcpkgRoot\vcpkg.exe" install "libheif[core,libde265]:$triplet"
             if ($LASTEXITCODE -eq 0) {
-              $binDir = "$vcpkgRoot\installed\x64-windows\bin"
+              $binDir = "$vcpkgRoot\installed\$triplet\bin"
               New-Item -ItemType Directory -Path "codecs" -Force | Out-Null
               Get-ChildItem -Path $binDir -Filter "*.dll" -File | ForEach-Object {
                 Copy-Item $_.FullName -Destination "codecs\$($_.Name)" -Force
@@ -74,7 +109,7 @@ jobs:
                 $vsPath = & $vswhere -latest -products * -property installationPath
                 if ($vsPath) {
                   $crtDir = Get-ChildItem -Path "$vsPath\VC\Redist\MSVC" -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
-                    Where-Object { $_.FullName -match '\\x64\\' } |
+                    Where-Object { $_.FullName -match "\\$crtArch\\" } |
                     Sort-Object FullName -Descending |
                     Select-Object -First 1 -ExpandProperty FullName
                 }
@@ -89,11 +124,11 @@ jobs:
                 if ($src) {
                   Copy-Item $src -Destination "codecs\$dllName" -Force
                 } else {
-                  Write-Warning "Could not locate $dllName for app-local bundling."
+                  Write-Warning "Could not locate $dllName ($crtArch) for app-local bundling."
                 }
               }
 
-              # Smoke-test that libheif.dll loads and has HEVC decoder enabled
+              # Smoke-test that libheif.dll loads and has HEVC decoder enabled on native runner
               $smokeCode = 'using System; using System.Runtime.InteropServices; public class HeifSmoke { [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string path, IntPtr hFile, uint flags); [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Ansi)] public static extern IntPtr GetProcAddress(IntPtr hMod, string name); [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int FnHaveDec(int fmt); }'
               Add-Type -TypeDefinition $smokeCode
               $fullDll = (Resolve-Path "codecs\libheif.dll").Path
@@ -104,60 +139,137 @@ jobs:
               $haveDecPtr = [HeifSmoke]::GetProcAddress($h, "heif_have_decoder_for_format")
               $haveDec = [Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($haveDecPtr, [HeifSmoke+FnHaveDec])
               $hasHevc = $haveDec.Invoke(1)
-              Write-Host "Smoke test passed: libheif.dll loaded, hasHevc=$hasHevc"
+              Write-Host "Smoke test passed ($archSuffix): libheif.dll loaded, hasHevc=$hasHevc"
               if ($hasHevc -eq 0) {
-                throw "Smoke test failed: libheif.dll does not have HEVC decoder enabled!"
+                throw "Smoke test failed: libheif.dll ($archSuffix) does not have HEVC decoder enabled!"
               }
 
               New-Item -ItemType Directory -Path "dist" -Force | Out-Null
-              Compress-Archive -Path "codecs\*.dll" -DestinationPath "dist\simage-heif-codec-win64.zip" -Force
+              Compress-Archive -Path "codecs\*.dll" -DestinationPath "dist\simage-heif-codec-$archSuffix.zip" -Force
               Get-ChildItem -Path "codecs" -File
             } else {
-              Write-Warning "vcpkg libheif install failed; continuing without bundled HEIF DLLs."
+              Write-Warning "vcpkg libheif install failed for $triplet; continuing without bundled HEIF DLLs."
             }
           } else {
-            Write-Warning "vcpkg not found; skipping bundled HEIF DLL build."
+            Write-Warning "vcpkg not found; skipping bundled HEIF DLL build for $triplet."
           }
 
       - name: Package portable ZIP & Inno Setup installer
-        id: pkg
         shell: pwsh
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           $ver = "${{ steps.meta.outputs.version }}"
+          $target = "${{ matrix.target }}"
+          $archSuffix = "${{ matrix.arch_suffix }}"
           $distRoot = "dist"
-          $portableDir = "$distRoot\Simage-$tag-win64"
-          $zipPath = "$distRoot\Simage-$tag-win64-portable.zip"
+          $portableDir = "$distRoot\Simage-$tag-$archSuffix"
+          $zipPath = "$distRoot\Simage-$tag-$archSuffix-portable.zip"
+          $exePath = "target\$target\release\simage.exe"
 
           New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
-          Copy-Item "target\release\simage.exe" $portableDir
+          Copy-Item $exePath $portableDir
           Copy-Item "README.md" $portableDir
           Copy-Item "packaging\register_associations.ps1" $portableDir
           Copy-Item "packaging\unregister_associations.ps1" $portableDir
           Compress-Archive -Path "$portableDir\*" -DestinationPath $zipPath -Force
 
-          # Build Windows Installer via Inno Setup (preinstalled on windows-latest)
+          # Locate or install Inno Setup (preinstalled on windows-latest; may need install on windows-11-arm)
           $isccPath = (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
           if (-not $isccPath -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
             $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          if ($isccPath) {
-            Write-Host "Running Inno Setup compiler: $isccPath"
-            & $isccPath "/DMyAppVersion=$ver" "packaging\Simage.iss"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            Write-Warning "Inno Setup (iscc.exe) not found; skipping installer build."
+          if (-not $isccPath -and (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe")) {
+            $isccPath = "C:\Program Files\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $isccPath) {
+            Write-Host "Inno Setup not preinstalled; installing via Chocolatey..."
+            choco install innosetup -y --no-progress
+            if (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            } elseif (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe") {
+              $isccPath = "C:\Program Files\Inno Setup 6\ISCC.exe"
+            } else {
+              $isccPath = (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+            }
           }
 
-          # Generate SHA256 checksums
-          $files = Get-ChildItem -Path $distRoot -File | Where-Object { $_.Extension -in @(".zip", ".exe") }
+          if ($isccPath) {
+            Write-Host "Running Inno Setup compiler: $isccPath"
+            & $isccPath `
+              "/DMyAppVersion=$ver" `
+              "/DMyAppArch=$archSuffix" `
+              "/DMyAppExePath=..\$exePath" `
+              "/DMyAppCodecsDir=..\codecs" `
+              "packaging\Simage.iss"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Warning "Inno Setup (iscc.exe) not found; skipping installer build for $archSuffix."
+          }
+
+          Get-ChildItem -Path $distRoot -File
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch_suffix }}
+          path: |
+            dist/*.zip
+            dist/*.exe
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release & Scoop Manifest
+    needs: build-windows
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ github.event.inputs.tag }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          $ver = $tag.TrimStart("v")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        id: sums
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $distRoot = "dist"
+          $files = Get-ChildItem -Path $distRoot -File | Where-Object { $_.Extension -in @(".zip", ".exe") } | Sort-Object Name
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($f.Name)"
           }
           $lines | Out-File -FilePath "$distRoot\SHA256SUMS.txt" -Encoding ascii
-          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-          "zip_hash=$zipHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          $x64Zip = Join-Path $distRoot "Simage-$tag-win64-portable.zip"
+          if (Test-Path $x64Zip) {
+            $x64Hash = (Get-FileHash -Path $x64Zip -Algorithm SHA256).Hash.ToLower()
+            "x64_zip_hash=$x64Hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+          $arm64Zip = Join-Path $distRoot "Simage-$tag-win-arm64-portable.zip"
+          if (Test-Path $arm64Zip) {
+            $arm64Hash = (Get-FileHash -Path $arm64Zip -Algorithm SHA256).Hash.ToLower()
+            "arm64_zip_hash=$arm64Hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
           Get-ChildItem -Path $distRoot -File
 
       - name: Publish GitHub Release
@@ -176,7 +288,8 @@ jobs:
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           $ver = "${{ steps.meta.outputs.version }}"
-          $zipHash = "${{ steps.pkg.outputs.zip_hash }}"
+          $x64Hash = "${{ steps.sums.outputs.x64_zip_hash }}"
+          $arm64Hash = "${{ steps.sums.outputs.arm64_zip_hash }}"
           $manifestPath = "bucket\simage.json"
 
           if (-not (Test-Path $manifestPath)) {
@@ -184,18 +297,28 @@ jobs:
             exit 0
           }
 
-          $json = Get-Content -Path $manifestPath -Raw | ConvertFrom-Json
-          $json.version = $ver
-          $json.architecture.'64bit'.url = "https://github.com/lovebai/Simage/releases/download/$tag/Simage-$tag-win64-portable.zip"
-          $json.architecture.'64bit'.hash = $zipHash
-          $json | ConvertTo-Json -Depth 10 | Out-File -FilePath $manifestPath -Encoding utf8NoBOM
+          function Update-Manifest($path) {
+            $json = Get-Content -Path $path -Raw | ConvertFrom-Json
+            $json.version = $ver
+            if ($x64Hash) {
+              $json.architecture.'64bit'.url = "https://github.com/lovebai/Simage/releases/download/$tag/Simage-$tag-win64-portable.zip"
+              $json.architecture.'64bit'.hash = $x64Hash
+            }
+            if ($arm64Hash) {
+              if (-not ($json.architecture.PSObject.Properties.Name -contains 'arm64')) {
+                $json.architecture | Add-Member -NotePropertyName 'arm64' -NotePropertyValue ([pscustomobject]@{ url = ""; hash = "" })
+              }
+              $json.architecture.arm64.url = "https://github.com/lovebai/Simage/releases/download/$tag/Simage-$tag-win-arm64-portable.zip"
+              $json.architecture.arm64.hash = $arm64Hash
+            }
+            $json | ConvertTo-Json -Depth 10 | Out-File -FilePath $path -Encoding utf8NoBOM
+          }
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main
           git checkout -B main origin/main
-          # Re-apply updated manifest onto latest main
-          $json | ConvertTo-Json -Depth 10 | Out-File -FilePath $manifestPath -Encoding utf8NoBOM
+          Update-Manifest $manifestPath
           git add $manifestPath
           if (-not (git diff --cached --quiet)) {
             git commit -m "chore(scoop): update simage manifest to $tag"

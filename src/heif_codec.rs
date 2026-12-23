@@ -377,7 +377,22 @@ pub fn decode_heif_via_dll(path: &Path) -> Result<RgbaImage> {
     lib.decode_bytes(&bytes)
 }
 
-/// Download and install the prebuilt Windows x64 `libheif` codec DLL bundle into `%APPDATA%\Simage\codecs\`.
+/// Architecture suffix used in GitHub Release HEIF codec asset names.
+pub const fn heif_codec_arch_suffix() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "win-arm64"
+    } else {
+        "win64"
+    }
+}
+
+/// Regex pattern matching the primary Simage release asset for the current CPU architecture.
+fn primary_heif_asset_regex() -> String {
+    format!(r"heif.*codec.*{}\.zip$", heif_codec_arch_suffix())
+}
+
+/// Download and install the prebuilt Windows `libheif` codec DLL bundle matching the current CPU
+/// architecture into `%APPDATA%\Simage\codecs\`.
 #[cfg(target_os = "windows")]
 pub fn install_heif_plugin() -> Result<PathBuf> {
     use std::os::windows::process::CommandExt;
@@ -391,6 +406,25 @@ pub fn install_heif_plugin() -> Result<PathBuf> {
     unload_cached_lib();
 
     let dest_dir_str = codecs_dir.to_string_lossy().replace('\'', "''");
+    let primary_regex = primary_heif_asset_regex();
+    let arch_label = if cfg!(target_arch = "aarch64") {
+        "Windows ARM64"
+    } else {
+        "Windows x64"
+    };
+    let fallback_block = if cfg!(target_arch = "aarch64") {
+        String::new()
+    } else {
+        format!(
+            r#"
+if (-not $downloadUrl) {{
+    $rel2 = Invoke-RestMethod -Uri '{fallback_api}' -Headers $headers -TimeoutSec 15
+    $asset2 = $rel2.assets | Where-Object {{ $_.name -match 'win.*(64|x64).*\.zip$' -or $_.name -match '\.zip$' }} | Select-Object -First 1
+    if ($asset2) {{ $downloadUrl = $asset2.browser_download_url }}
+}}"#,
+            fallback_api = FALLBACK_HEIF_RELEASE_API,
+        )
+    };
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -399,18 +433,13 @@ $downloadUrl = $null
 
 try {{
     $rel = Invoke-RestMethod -Uri '{primary_api}' -Headers $headers -TimeoutSec 15
-    $asset = $rel.assets | Where-Object {{ $_.name -match 'heif.*codec.*win64\.zip$' }} | Select-Object -First 1
+    $asset = $rel.assets | Where-Object {{ $_.name -match '{primary_regex}' }} | Select-Object -First 1
     if ($asset) {{ $downloadUrl = $asset.browser_download_url }}
 }} catch {{}}
+{fallback_block}
 
 if (-not $downloadUrl) {{
-    $rel2 = Invoke-RestMethod -Uri '{fallback_api}' -Headers $headers -TimeoutSec 15
-    $asset2 = $rel2.assets | Where-Object {{ $_.name -match 'win.*(64|x64).*\.zip$' -or $_.name -match '\.zip$' }} | Select-Object -First 1
-    if ($asset2) {{ $downloadUrl = $asset2.browser_download_url }}
-}}
-
-if (-not $downloadUrl) {{
-    throw 'No prebuilt Windows x64 HEIF codec archive found in releases.'
+    throw 'No prebuilt {arch_label} HEIF codec archive found in releases.'
 }}
 
 $tmpRoot = Join-Path $env:TEMP ('simage-heif-' + [guid]::NewGuid().ToString('N'))
@@ -434,7 +463,9 @@ try {{
 }}
 "#,
         primary_api = SIMAGE_RELEASE_API,
-        fallback_api = FALLBACK_HEIF_RELEASE_API,
+        primary_regex = primary_regex,
+        fallback_block = fallback_block,
+        arch_label = arch_label,
         dest_dir = dest_dir_str,
     );
 
@@ -497,5 +528,19 @@ mod tests {
     fn test_heif_plugin_status_does_not_panic() {
         let status = plugin_status();
         let _ = status.is_available();
+    }
+
+    #[test]
+    fn test_heif_codec_arch_suffix_and_regex() {
+        let suffix = heif_codec_arch_suffix();
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(suffix, "win-arm64");
+        } else {
+            assert_eq!(suffix, "win64");
+        }
+        assert_eq!(
+            primary_heif_asset_regex(),
+            format!(r"heif.*codec.*{}\.zip$", suffix)
+        );
     }
 }

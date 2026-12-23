@@ -1,7 +1,16 @@
-; Inno Setup script for Simage (Windows x64 Installer with Context Menu & File Associations)
+; Inno Setup script for Simage (Windows x64 / ARM64 Installer with Context Menu & File Associations)
 #define MyAppName "Simage"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.2"
+  #define MyAppVersion "0.3.3"
+#endif
+#ifndef MyAppArch
+  #define MyAppArch "win64"
+#endif
+#ifndef MyAppExePath
+  #define MyAppExePath "..\target\release\simage.exe"
+#endif
+#ifndef MyAppCodecsDir
+  #define MyAppCodecsDir "..\codecs"
 #endif
 #define MyAppPublisher "Simage"
 #define MyAppExeName "simage.exe"
@@ -16,8 +25,18 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+#if MyAppArch == "win-arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#elif VER >= 0x06030000
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+#else
+ArchitecturesAllowed=x64
+ArchitecturesInstallIn64BitMode=x64
+#endif
 OutputDir=..\dist
-OutputBaseFilename=Simage-Setup-{#MyAppVersion}-win64
+OutputBaseFilename=Simage-Setup-{#MyAppVersion}-{#MyAppArch}
 SetupIconFile=..\assets\simage.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -32,8 +51,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "contextmenu"; Description: "Add 'Open with Simage' to Windows Explorer context menu & file associations"; GroupDescription: "Windows Integration:"
 
 [Files]
-Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\codecs\*.dll"; DestDir: "{app}\codecs"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#MyAppExePath}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyAppCodecsDir}\*.dll"; DestDir: "{app}\codecs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "register_associations.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "unregister_associations.ps1"; DestDir: "{app}"; Flags: ignoreversion

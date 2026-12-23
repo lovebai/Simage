@@ -10,6 +10,10 @@
     "64bit": {
       "url": "https://github.com/lovebai/Simage/releases/download/v0.3.3/Simage-v0.3.3-win64-portable.zip",
       "hash": "1621bc2bfc1f01690702e39634c7ff21388654734981b18d55477e10f7d9a21f"
+    },
+    "arm64": {
+      "url": "https://github.com/lovebai/Simage/releases/download/v0.3.3/Simage-v0.3.3-win-arm64-portable.zip",
+      "hash": ""
     }
   },
   "bin": "simage.exe",
@@ -30,6 +34,12 @@
     "architecture": {
       "64bit": {
         "url": "https://github.com/lovebai/Simage/releases/download/v$version/Simage-v$version-win64-portable.zip",
+        "hash": {
+          "url": "$baseurl/SHA256SUMS.txt"
+        }
+      },
+      "arm64": {
+        "url": "https://github.com/lovebai/Simage/releases/download/v$version/Simage-v$version-win-arm64-portable.zip",
         "hash": {
           "url": "$baseurl/SHA256SUMS.txt"
         }
