@@ -11,7 +11,25 @@ use gpui::{
 
 pub const TOOLBAR_HEIGHT: f32 = 44.0;
 pub const GALLERY_HEIGHT: f32 = 96.0;
+pub const GALLERY_VISIBLE_COUNT: usize = 9;
 pub const STATUSBAR_HEIGHT: f32 = 28.0;
+
+/// Compute the `[start, end)` slice of gallery items centered around `current_idx`,
+/// clamped to `[0, total)` so up to `max_count` thumbnails are shown even near list edges.
+pub fn gallery_visible_range(current_idx: usize, total: usize, max_count: usize) -> (usize, usize) {
+    if total == 0 || max_count == 0 {
+        return (0, 0);
+    }
+    let count = max_count.min(total);
+    let half = count / 2;
+    let mut start = current_idx.saturating_sub(half);
+    let mut end = start + count;
+    if end > total {
+        end = total;
+        start = end.saturating_sub(count);
+    }
+    (start, end)
+}
 pub const INFO_PANEL_WIDTH: f32 = 280.0;
 pub const CANVAS_FIT_PADDING: f32 = 28.0;
 
@@ -1686,9 +1704,7 @@ fn render_gallery(
 ) -> impl IntoElement {
     let total = viewer.library.len();
     let current_idx = viewer.library.current_index.unwrap_or(0);
-    let radius = 14usize;
-    let start = current_idx.saturating_sub(radius);
-    let end = (current_idx + radius + 1).min(total);
+    let (start, end) = gallery_visible_range(current_idx, total, GALLERY_VISIBLE_COUNT);
 
     let items: Vec<_> = (start..end)
         .map(|idx| {

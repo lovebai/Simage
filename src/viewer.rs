@@ -1067,16 +1067,21 @@ impl ImageViewer {
         }
         let current_idx = self.library.current_index.unwrap_or(0);
         let total = self.library.len();
-        let window_radius = 8usize;
+        let (start, end) =
+            crate::ui::gallery_visible_range(current_idx, total, crate::ui::GALLERY_VISIBLE_COUNT);
 
-        // Outward spiral order: load thumbnails closest to current image first!
-        let mut indices = Vec::with_capacity(window_radius * 2 + 1);
-        indices.push(current_idx);
-        for d in 1..=window_radius {
-            if current_idx + d < total {
+        // Outward spiral order within the visible 9-item gallery window: closest thumbnails first!
+        let mut indices = Vec::with_capacity(end.saturating_sub(start));
+        if current_idx >= start && current_idx < end {
+            indices.push(current_idx);
+        }
+        let max_dist = (end.saturating_sub(1).saturating_sub(current_idx))
+            .max(current_idx.saturating_sub(start));
+        for d in 1..=max_dist {
+            if current_idx + d < end {
                 indices.push(current_idx + d);
             }
-            if current_idx >= d {
+            if current_idx >= d && current_idx - d >= start {
                 indices.push(current_idx - d);
             }
         }
