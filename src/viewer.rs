@@ -51,6 +51,31 @@ impl CropAspect {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropDragMode {
+    /// Drawing a new crop selection rectangle from `crop_anchor_px`.
+    Create,
+    /// Moving an existing crop selection rectangle while preserving its size.
+    Move,
+}
+
+/// Translate `origin` by `(dx, dy)` in image-pixel coordinates while clamping strictly within
+/// `[0..img_w, 0..img_h]` and preserving the selection's width and height.
+pub fn move_crop_rect(origin: CropRect, dx: f32, dy: f32, img_w: u32, img_h: u32) -> CropRect {
+    let w = origin.width.min(img_w);
+    let h = origin.height.min(img_h);
+    let max_x = img_w.saturating_sub(w) as f32;
+    let max_y = img_h.saturating_sub(h) as f32;
+    let x = (origin.x as f32 + dx).round().clamp(0.0, max_x) as u32;
+    let y = (origin.y as f32 + dy).round().clamp(0.0, max_y) as u32;
+    CropRect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickedColor {
     pub x: u32,
     pub y: u32,
@@ -176,8 +201,9 @@ pub struct ImageViewer {
     // Crop mode state
     pub crop_mode: bool,
     pub crop_aspect: CropAspect,
-    pub crop_dragging: bool,
+    pub crop_drag_mode: Option<CropDragMode>,
     pub crop_anchor_px: Option<(f32, f32)>,
+    pub crop_move_origin: Option<CropRect>,
     pub crop_selection: Option<CropRect>,
 
     // Color picker mode state
@@ -274,8 +300,9 @@ impl ImageViewer {
             last_canvas_origin: Point::default(),
             crop_mode: false,
             crop_aspect: CropAspect::Free,
-            crop_dragging: false,
+            crop_drag_mode: None,
             crop_anchor_px: None,
+            crop_move_origin: None,
             crop_selection: None,
             color_picker_mode: false,
             picked_color: None,
@@ -595,8 +622,7 @@ impl ImageViewer {
                         .is_some_and(|c| c.path == target_path);
                     if is_same_current {
                         viewer.crop_mode = false;
-                        viewer.crop_selection = None;
-                        viewer.crop_dragging = false;
+                        viewer.reset_crop_selection();
                         viewer.transform.reset();
                         viewer.load_image(target_path.clone(), Some(window), cx);
                     }
@@ -823,8 +849,7 @@ impl ImageViewer {
         self.error_needs_heif_plugin = false;
         self.transform.reset();
         self.pan_offset = Point::default();
-        self.crop_selection = None;
-        self.crop_dragging = false;
+        self.reset_crop_selection();
         self.picked_color = None;
         self.pending_save_confirm = None;
         if !self.zoom_locked {
@@ -1263,7 +1288,7 @@ impl ImageViewer {
                 }
             }
             self.pan_offset = Point::default();
-            self.crop_selection = None;
+            self.reset_crop_selection();
             self.recompute_fit_zoom();
             cx.notify();
             return;
@@ -1272,7 +1297,7 @@ impl ImageViewer {
         // Background path for large or animated images so UI stays responsive
         let decoded = current.decoded.clone();
         self.pan_offset = Point::default();
-        self.crop_selection = None;
+        self.reset_crop_selection();
         self._transform_task = Some(cx.spawn(async move |this, cx| {
             let (render_image, w, h) = cx
                 .background_executor()
@@ -1339,6 +1364,13 @@ impl ImageViewer {
         self.show_toast(msg, cx);
     }
 
+    fn reset_crop_selection(&mut self) {
+        self.crop_selection = None;
+        self.crop_drag_mode = None;
+        self.crop_anchor_px = None;
+        self.crop_move_origin = None;
+    }
+
     pub fn toggle_crop_mode(&mut self, cx: &mut Context<Self>) {
         if self.current.is_none() {
             return;
@@ -1346,12 +1378,10 @@ impl ImageViewer {
         self.crop_mode = !self.crop_mode;
         if self.crop_mode {
             self.color_picker_mode = false;
-            self.crop_selection = None;
-            self.crop_dragging = false;
+            self.reset_crop_selection();
             self.request_full_res_upgrade(cx);
         } else {
-            self.crop_selection = None;
-            self.crop_dragging = false;
+            self.reset_crop_selection();
         }
         cx.notify();
     }
@@ -1381,8 +1411,7 @@ impl ImageViewer {
         }
         self.transform.reset();
         self.crop_mode = false;
-        self.crop_selection = None;
-        self.crop_dragging = false;
+        self.reset_crop_selection();
         let mut disp = self.build_loaded_display(path, new_decoded, meta, exif);
         disp.is_cropped = true;
         self.current = Some(disp);
@@ -1403,7 +1432,7 @@ impl ImageViewer {
         self.color_picker_mode = !self.color_picker_mode;
         if self.color_picker_mode {
             self.crop_mode = false;
-            self.crop_selection = None;
+            self.reset_crop_selection();
             self.request_full_res_upgrade(cx);
             let msg = self.s().toast_picker_on;
             self.show_toast(msg, cx);
@@ -1433,6 +1462,22 @@ impl ImageViewer {
         let left = (cw - disp_w) * 0.5 + f32::from(self.pan_offset.x);
         let top = (ch - disp_h) * 0.5 + f32::from(self.pan_offset.y);
         Some((left, top, disp_w, disp_h))
+    }
+
+    fn window_pos_to_image_pixel_unclamped(&self, pos: Point<Pixels>) -> Option<(f32, f32)> {
+        let current = self.current.as_ref()?;
+        let (left, top, disp_w, disp_h) = self.image_display_rect(self.last_canvas_size)?;
+        if disp_w <= 0.0 || disp_h <= 0.0 {
+            return None;
+        }
+        let cx_pos = f32::from(pos.x) - f32::from(self.last_canvas_origin.x);
+        let cy_pos = f32::from(pos.y) - f32::from(self.last_canvas_origin.y);
+        let rel_x = (cx_pos - left) / disp_w;
+        let rel_y = (cy_pos - top) / disp_h;
+        Some((
+            rel_x * (current.display_width as f32),
+            rel_y * (current.display_height as f32),
+        ))
     }
 
     fn window_pos_to_image_pixel(&self, pos: Point<Pixels>, clamp: bool) -> Option<(f32, f32)> {
@@ -1881,8 +1926,7 @@ impl ImageViewer {
                         self.drop_loaded_display(prev, Some(window), cx);
                     }
                     self.crop_mode = false;
-                    self.crop_selection = None;
-                    self.crop_dragging = false;
+                    self.reset_crop_selection();
                     self.color_picker_mode = false;
                     self.picked_color = None;
                     self.slideshow_active = false;
@@ -2375,8 +2419,7 @@ impl ImageViewer {
                     cx.notify();
                 } else if self.crop_mode {
                     self.crop_mode = false;
-                    self.crop_selection = None;
-                    self.crop_dragging = false;
+                    self.reset_crop_selection();
                     cx.notify();
                 } else if self.color_picker_mode {
                     self.color_picker_mode = false;
@@ -2447,11 +2490,28 @@ impl ImageViewer {
             return;
         }
 
-        // Crop mode: start dragging selection rectangle in image pixel coords
+        // Crop mode: drag inside an existing selection to move it, or drag outside to create a new one
         if self.crop_mode {
+            if let (Some(rect), Some((ix, iy))) = (
+                self.crop_selection,
+                self.window_pos_to_image_pixel(event.position, false),
+            ) {
+                let x0 = rect.x as f32;
+                let y0 = rect.y as f32;
+                let x1 = (rect.x + rect.width) as f32;
+                let y1 = (rect.y + rect.height) as f32;
+                if ix >= x0 && ix <= x1 && iy >= y0 && iy <= y1 {
+                    self.crop_drag_mode = Some(CropDragMode::Move);
+                    self.crop_anchor_px = Some((ix, iy));
+                    self.crop_move_origin = Some(rect);
+                    cx.notify();
+                    return;
+                }
+            }
             if let Some((ix, iy)) = self.window_pos_to_image_pixel(event.position, true) {
-                self.crop_dragging = true;
+                self.crop_drag_mode = Some(CropDragMode::Create);
                 self.crop_anchor_px = Some((ix, iy));
+                self.crop_move_origin = None;
                 self.crop_selection = None;
                 cx.notify();
             }
@@ -2493,56 +2553,82 @@ impl ImageViewer {
             return;
         }
 
-        if self.crop_mode && self.crop_dragging {
-            if let (Some((ax, ay)), Some((bx, by)), Some(current)) = (
-                self.crop_anchor_px,
-                self.window_pos_to_image_pixel(event.position, true),
-                self.current.as_ref(),
-            ) {
-                let img_w = current.display_width as f32;
-                let img_h = current.display_height as f32;
-                let mut dx = bx - ax;
-                let mut dy = by - ay;
-                if let Some(aspect) = self.crop_aspect.ratio() {
-                    let sign_x = if dx < 0.0 { -1.0 } else { 1.0 };
-                    let sign_y = if dy < 0.0 { -1.0 } else { 1.0 };
-                    let mut abs_w = dx.abs();
-                    let mut abs_h = dy.abs();
-                    if abs_w / aspect > abs_h {
-                        abs_h = abs_w / aspect;
-                    } else {
-                        abs_w = abs_h * aspect;
+        if self.crop_mode {
+            match self.crop_drag_mode {
+                Some(CropDragMode::Move) => {
+                    if let (Some((ax, ay)), Some(origin), Some((bx, by)), Some(current)) = (
+                        self.crop_anchor_px,
+                        self.crop_move_origin,
+                        self.window_pos_to_image_pixel_unclamped(event.position),
+                        self.current.as_ref(),
+                    ) {
+                        let moved = move_crop_rect(
+                            origin,
+                            bx - ax,
+                            by - ay,
+                            current.display_width,
+                            current.display_height,
+                        );
+                        if self.crop_selection != Some(moved) {
+                            self.crop_selection = Some(moved);
+                            cx.notify();
+                        }
                     }
-                    let max_w = if sign_x > 0.0 { img_w - ax } else { ax }.max(0.0);
-                    let max_h = if sign_y > 0.0 { img_h - ay } else { ay }.max(0.0);
-                    if abs_w > max_w {
-                        abs_w = max_w;
-                        abs_h = abs_w / aspect;
-                    }
-                    if abs_h > max_h {
-                        abs_h = max_h;
-                        abs_w = abs_h * aspect;
-                    }
-                    dx = abs_w * sign_x;
-                    dy = abs_h * sign_y;
+                    return;
                 }
-                let x0 = ax.min(ax + dx).clamp(0.0, img_w);
-                let y0 = ay.min(ay + dy).clamp(0.0, img_h);
-                let x1 = ax.max(ax + dx).clamp(0.0, img_w);
-                let y1 = ay.max(ay + dy).clamp(0.0, img_h);
-                let w = (x1 - x0).round() as u32;
-                let h = (y1 - y0).round() as u32;
-                if w >= 2 && h >= 2 {
-                    self.crop_selection = Some(CropRect {
-                        x: x0.round() as u32,
-                        y: y0.round() as u32,
-                        width: w,
-                        height: h,
-                    });
+                Some(CropDragMode::Create) => {
+                    if let (Some((ax, ay)), Some((bx, by)), Some(current)) = (
+                        self.crop_anchor_px,
+                        self.window_pos_to_image_pixel(event.position, true),
+                        self.current.as_ref(),
+                    ) {
+                        let img_w = current.display_width as f32;
+                        let img_h = current.display_height as f32;
+                        let mut dx = bx - ax;
+                        let mut dy = by - ay;
+                        if let Some(aspect) = self.crop_aspect.ratio() {
+                            let sign_x = if dx < 0.0 { -1.0 } else { 1.0 };
+                            let sign_y = if dy < 0.0 { -1.0 } else { 1.0 };
+                            let mut abs_w = dx.abs();
+                            let mut abs_h = dy.abs();
+                            if abs_w / aspect > abs_h {
+                                abs_h = abs_w / aspect;
+                            } else {
+                                abs_w = abs_h * aspect;
+                            }
+                            let max_w = if sign_x > 0.0 { img_w - ax } else { ax }.max(0.0);
+                            let max_h = if sign_y > 0.0 { img_h - ay } else { ay }.max(0.0);
+                            if abs_w > max_w {
+                                abs_w = max_w;
+                                abs_h = abs_w / aspect;
+                            }
+                            if abs_h > max_h {
+                                abs_h = max_h;
+                                abs_w = abs_h * aspect;
+                            }
+                            dx = abs_w * sign_x;
+                            dy = abs_h * sign_y;
+                        }
+                        let x0 = ax.min(ax + dx).clamp(0.0, img_w);
+                        let y0 = ay.min(ay + dy).clamp(0.0, img_h);
+                        let x1 = ax.max(ax + dx).clamp(0.0, img_w);
+                        let y1 = ay.max(ay + dy).clamp(0.0, img_h);
+                        let w = (x1 - x0).round() as u32;
+                        let h = (y1 - y0).round() as u32;
+                        if w >= 2 && h >= 2 {
+                            self.crop_selection = Some(CropRect {
+                                x: x0.round() as u32,
+                                y: y0.round() as u32,
+                                width: w,
+                                height: h,
+                            });
+                        }
+                        cx.notify();
+                    }
+                    return;
                 }
-                cx.notify();
+                None => {}
             }
-            return;
         }
 
         if !self.is_dragging {
@@ -2560,8 +2646,9 @@ impl ImageViewer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.crop_dragging {
-            self.crop_dragging = false;
+        if self.crop_drag_mode.is_some() {
+            self.crop_drag_mode = None;
+            self.crop_move_origin = None;
             cx.notify();
         }
         if self.is_dragging {
@@ -2579,7 +2666,48 @@ impl Render for ImageViewer {
 
 #[cfg(test)]
 mod tests {
-    use super::PickedColor;
+    use super::{PickedColor, move_crop_rect};
+    use crate::image_loader::CropRect;
+
+    #[test]
+    fn test_move_crop_rect_clamps_to_image_bounds() {
+        let origin = CropRect {
+            x: 100,
+            y: 80,
+            width: 200,
+            height: 150,
+        };
+        // Normal interior move
+        assert_eq!(
+            move_crop_rect(origin, 25.4, -30.2, 800, 600),
+            CropRect {
+                x: 125,
+                y: 50,
+                width: 200,
+                height: 150,
+            }
+        );
+        // Clamp to top-left
+        assert_eq!(
+            move_crop_rect(origin, -500.0, -500.0, 800, 600),
+            CropRect {
+                x: 0,
+                y: 0,
+                width: 200,
+                height: 150,
+            }
+        );
+        // Clamp to bottom-right while preserving exact dimensions
+        assert_eq!(
+            move_crop_rect(origin, 999.0, 999.0, 800, 600),
+            CropRect {
+                x: 600,
+                y: 450,
+                width: 200,
+                height: 150,
+            }
+        );
+    }
 
     #[test]
     fn test_picked_color_formats() {

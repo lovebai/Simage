@@ -688,7 +688,13 @@ fn render_canvas(
     effective_zoom: f32,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
-    let cursor = if viewer.crop_mode || viewer.color_picker_mode {
+    let cursor = if viewer.crop_mode {
+        if viewer.crop_drag_mode == Some(crate::viewer::CropDragMode::Move) {
+            CursorStyle::ClosedHand
+        } else {
+            CursorStyle::Crosshair
+        }
+    } else if viewer.color_picker_mode {
         CursorStyle::Crosshair
     } else if viewer.is_dragging {
         CursorStyle::ClosedHand
@@ -1002,7 +1008,7 @@ fn render_canvas_content(
                                     .h(px(bh))
                                     .bg(mask),
                             )
-                            // Selection frame + size badge
+                            // Selection frame + size badge (draggable to reposition)
                             .child(
                                 div()
                                     .absolute()
@@ -1012,6 +1018,15 @@ fn render_canvas_content(
                                     .h(px(bh))
                                     .border_2()
                                     .border_color(theme.accent)
+                                    .cursor(
+                                        if viewer.crop_drag_mode
+                                            == Some(crate::viewer::CropDragMode::Move)
+                                        {
+                                            CursorStyle::ClosedHand
+                                        } else {
+                                            CursorStyle::OpenHand
+                                        },
+                                    )
                                     .child(
                                         div()
                                             .absolute()
