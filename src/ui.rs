@@ -1005,6 +1005,7 @@ fn render_canvas_content(
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .cursor(CursorStyle::PointingHand)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_file_dialog(window, cx)
                                 }))
@@ -1022,6 +1023,7 @@ fn render_canvas_content(
                                 .text_sm()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .cursor(CursorStyle::PointingHand)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_folder_dialog(window, cx)
                                 }))
@@ -1054,6 +1056,7 @@ fn render_canvas_content(
                                 .text_xs()
                                 .text_color(theme.accent)
                                 .cursor(CursorStyle::PointingHand)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, _, _| this.open_github_repo()))
                                 .child(
                                     svg()
