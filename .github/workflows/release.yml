@@ -54,7 +54,7 @@ jobs:
           $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
           if ($vcpkgRoot -and (Test-Path "$vcpkgRoot\vcpkg.exe")) {
             Write-Host "Installing libheif[hevc]:x64-windows via vcpkg..."
-            & "$vcpkgRoot\vcpkg.exe" install "libheif[hevc]:x64-windows" --no-downloads=false
+            & "$vcpkgRoot\vcpkg.exe" install "libheif[hevc]:x64-windows"
             if ($LASTEXITCODE -eq 0) {
               $binDir = "$vcpkgRoot\installed\x64-windows\bin"
               New-Item -ItemType Directory -Path "codecs" -Force | Out-Null
