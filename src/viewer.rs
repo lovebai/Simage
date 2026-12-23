@@ -1886,10 +1886,13 @@ impl ImageViewer {
                     cx.notify();
                 } else if self.slideshow_active {
                     self.toggle_slideshow(window, cx);
-                } else if self.frameless_mode {
-                    self.toggle_frameless(window, cx);
                 } else {
                     self.persist_config(Some(window));
+                    if let Some(settings_win) = self.settings_window.take() {
+                        let _ = settings_win.update(cx, |_, win, _| {
+                            win.remove_window();
+                        });
+                    }
                     window.remove_window();
                     cx.quit();
                 }
