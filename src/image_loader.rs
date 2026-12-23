@@ -522,6 +522,29 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     }
 }
 
+/// Maximum total uncompressed BGRA byte budget for multi-frame animated GIFs.
+/// Oversized animations are scaled proportionally per-frame to avoid multi-hundred-MB RAM spikes.
+const ANIMATED_GIF_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+fn compute_gif_target_size(width: u32, height: u32, frame_count: usize) -> (u32, u32, bool) {
+    if frame_count <= 1 || width == 0 || height == 0 {
+        return (width, height, false);
+    }
+    let total = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4)
+        .saturating_mul(frame_count);
+    if total <= ANIMATED_GIF_MAX_BYTES {
+        return (width, height, false);
+    }
+    let scale = (ANIMATED_GIF_MAX_BYTES as f64 / total as f64)
+        .sqrt()
+        .clamp(0.1, 1.0);
+    let tw = ((width as f64 * scale).round() as u32).clamp(64, width);
+    let th = ((height as f64 * scale).round() as u32).clamp(64, height);
+    (tw, th, tw < width || th < height)
+}
+
 fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
     let reader = ImageReader::open(path)
         .with_context(|| format!("Failed to open {}", path.display()))?
@@ -548,6 +571,8 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
                         let width = first_buf.width();
                         let height = first_buf.height();
                         let frame_count = gif_frames.len();
+                        let (target_w, target_h, is_proxy) =
+                            compute_gif_target_size(width, height, frame_count);
 
                         let mut bgra_frames: SmallVec<[Frame; 1]> =
                             SmallVec::with_capacity(frame_count);
@@ -559,6 +584,11 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
                                 delay
                             };
                             let mut buf = f.into_buffer();
+                            if is_proxy {
+                                buf = DynamicImage::ImageRgba8(buf)
+                                    .resize_exact(target_w, target_h, FilterType::Triangle)
+                                    .into_rgba8();
+                            }
                             rgba_to_bgra_in_place(&mut buf);
                             bgra_frames.push(Frame::from_parts(buf, 0, 0, delay));
                         }
@@ -576,9 +606,9 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
                                 },
                                 frame_count,
                             },
-                            render_width: width,
-                            render_height: height,
-                            is_proxy: false,
+                            render_width: target_w,
+                            render_height: target_h,
+                            is_proxy,
                             render_image,
                         });
                     }
@@ -1236,6 +1266,19 @@ mod tests {
         let mut rgba = RgbaImage::new(w, h);
         rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
         DecodedImage::from_single_rgba(rgba, "PNG".into(), "Rgba8".into())
+    }
+
+    #[test]
+    fn test_animated_gif_frame_budget() {
+        let (w, h, scaled) = super::compute_gif_target_size(400, 300, 20);
+        assert!(!scaled);
+        assert_eq!((w, h), (400, 300));
+
+        // 200 frames of 1000x1000 would be 800 MB; must be scaled under budget
+        let (sw, sh, is_scaled) = super::compute_gif_target_size(1000, 1000, 200);
+        assert!(is_scaled);
+        assert!(sw < 1000 && sh < 1000);
+        assert!((sw as usize) * (sh as usize) * 4 * 200 <= super::ANIMATED_GIF_MAX_BYTES + 2 * 1024 * 1024);
     }
 
     #[test]
