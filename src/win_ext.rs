@@ -62,7 +62,11 @@ mod imp {
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Memory::{
+        GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HEAP_FLAGS,
+        HeapCompact, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
@@ -103,6 +107,21 @@ mod imp {
 
     pub fn ensure_com_initialized() {
         COM_GUARD.with(|_| {});
+    }
+
+    /// Compact the Windows process heap and gently trim unused physical pages from the working set.
+    pub fn trim_process_working_set() {
+        unsafe {
+            if let Ok(heap) = GetProcessHeap() {
+                let _ = HeapCompact(heap, HEAP_FLAGS(0));
+            }
+            let _ = SetProcessWorkingSetSizeEx(
+                GetCurrentProcess(),
+                usize::MAX,
+                usize::MAX,
+                SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+            );
+        }
     }
 
     fn hwnd_from_window(window: &Window) -> Option<HWND> {
@@ -823,10 +842,16 @@ mod imp {
     pub fn check_github_latest_release(_repo_api_url: &str) -> Result<super::ReleaseInfo> {
         Err(anyhow::anyhow!("Not implemented on this platform"))
     }
+    pub fn trim_process_working_set() {}
 }
 
 pub fn ensure_com_initialized() {
     imp::ensure_com_initialized();
+}
+
+#[allow(dead_code)]
+pub fn trim_process_working_set() {
+    imp::trim_process_working_set();
 }
 
 pub fn raw_hwnd_from_window(window: &Window) -> Option<isize> {
