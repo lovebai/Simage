@@ -20,6 +20,7 @@ pub struct AppConfig {
     pub show_gallery: bool,
     pub show_info: bool,
     pub always_on_top: bool,
+    pub frameless_mode: bool,
     pub zoom_locked: bool,
     pub sort_by: SortBy,
     pub sort_order: SortOrder,
@@ -40,6 +41,7 @@ impl Default for AppConfig {
             show_gallery: true,
             show_info: false,
             always_on_top: false,
+            frameless_mode: false,
             zoom_locked: false,
             sort_by: SortBy::Name,
             sort_order: SortOrder::Asc,
@@ -80,5 +82,24 @@ impl AppConfig {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = fs::write(&path, json);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    #[test]
+    fn test_frameless_mode_persistence_and_default() {
+        let legacy_json = r#"{"always_on_top": true}"#;
+        let parsed: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(!parsed.frameless_mode);
+        assert!(parsed.always_on_top);
+
+        let mut cfg = AppConfig::default();
+        cfg.frameless_mode = true;
+        let serialized = serde_json::to_string(&cfg).unwrap();
+        let roundtrip: AppConfig = serde_json::from_str(&serialized).unwrap();
+        assert!(roundtrip.frameless_mode);
     }
 }

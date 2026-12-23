@@ -228,6 +228,7 @@ impl ImageViewer {
             win_ext::set_always_on_top(window, true);
         }
 
+        let initial_frameless = config.frameless_mode;
         let mut viewer = Self {
             focus_handle,
             language: config.language,
@@ -268,8 +269,8 @@ impl ImageViewer {
             settings_window: None,
             pending_delete_confirm: false,
             context_menu_pos: None,
-            frameless_mode: false,
-            window_fit_mode: false,
+            frameless_mode: initial_frameless,
+            window_fit_mode: initial_frameless,
             pre_frameless_window_fit: false,
             needs_window_fit: false,
             slideshow_active: false,
@@ -282,6 +283,28 @@ impl ImageViewer {
             _thumb_task: None,
             _transform_task: None,
         };
+
+        if initial_frameless {
+            let raw_hwnd = win_ext::raw_hwnd_from_window(window);
+            cx.spawn_in(window, async move |this, cx| {
+                // Yield past the initial synchronous poll so SetWindowPos runs outside GPUI's AppCell borrow.
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                if let Some(hwnd) = raw_hwnd {
+                    win_ext::set_hwnd_frameless(hwnd, true);
+                }
+                let _ = this.update_in(cx, |viewer, window, cx| {
+                    if viewer.frameless_mode && viewer.current.is_some() {
+                        viewer.schedule_window_fit(window, cx);
+                    } else {
+                        window.refresh();
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
 
         let viewer_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -322,6 +345,7 @@ impl ImageViewer {
         self.config.show_gallery = self.show_gallery;
         self.config.show_info = self.show_info;
         self.config.always_on_top = self.always_on_top;
+        self.config.frameless_mode = self.frameless_mode;
         self.config.zoom_locked = self.zoom_locked;
         self.config.sort_by = self.library.sort_by;
         self.config.sort_order = self.library.sort_order;
@@ -330,13 +354,15 @@ impl ImageViewer {
             self.config.last_opened_dir =
                 Some(PathBuf::from(crate::library::clean_display_path(dir)));
         }
-        if let Some(win) = window {
-            let vp = win.viewport_size();
-            let w = f32::from(vp.width);
-            let h = f32::from(vp.height);
-            if w >= 400.0 && h >= 300.0 {
-                self.config.window_width = w;
-                self.config.window_height = h;
+        if !self.frameless_mode {
+            if let Some(win) = window {
+                let vp = win.viewport_size();
+                let w = f32::from(vp.width);
+                let h = f32::from(vp.height);
+                if w >= 400.0 && h >= 300.0 {
+                    self.config.window_width = w;
+                    self.config.window_height = h;
+                }
             }
         }
         self.config.save();
@@ -1336,6 +1362,8 @@ impl ImageViewer {
         })
         .detach();
 
+        self.persist_config(None);
+        self.sync_settings_window(cx);
         self.show_toast(toast_msg, cx);
         cx.notify();
     }
@@ -1899,7 +1927,13 @@ impl ImageViewer {
             self.context_menu_pos = None;
             cx.notify();
         }
-        if event.button != MouseButton::Left || self.current.is_none() {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        if self.current.is_none() {
+            if self.frameless_mode {
+                win_ext::start_window_drag(window);
+            }
             return;
         }
 

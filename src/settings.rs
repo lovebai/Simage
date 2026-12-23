@@ -37,6 +37,7 @@ struct ViewerSnapshot {
     show_gallery: bool,
     show_checkerboard: bool,
     always_on_top: bool,
+    frameless_mode: bool,
     zoom_locked: bool,
     slideshow_interval_secs: u64,
     associated_extensions: Vec<String>,
@@ -51,6 +52,7 @@ impl Default for ViewerSnapshot {
             show_gallery: true,
             show_checkerboard: true,
             always_on_top: false,
+            frameless_mode: false,
             zoom_locked: false,
             slideshow_interval_secs: 3,
             associated_extensions: DEFAULT_ASSOCIATED_EXTENSIONS
@@ -124,6 +126,7 @@ impl SettingsWindow {
                 show_gallery: v.show_gallery,
                 show_checkerboard: v.show_checkerboard,
                 always_on_top: v.always_on_top,
+                frameless_mode: v.frameless_mode,
                 zoom_locked: v.zoom_locked,
                 slideshow_interval_secs: v.slideshow_interval_secs,
                 associated_extensions: v.config.associated_extensions.clone(),
@@ -216,6 +219,16 @@ impl SettingsWindow {
         });
         let _ = self.main_window.update(cx, |_, main_win, _| {
             win_ext::set_always_on_top(main_win, new_val);
+        });
+        cx.notify();
+    }
+
+    fn toggle_frameless_mode(&mut self, cx: &mut Context<Self>) {
+        let viewer = self.viewer.clone();
+        let _ = self.main_window.update(cx, |_, main_win, cx| {
+            let _ = viewer.update(cx, |v, cx| {
+                v.toggle_frameless(main_win, cx);
+            });
         });
         cx.notify();
     }
@@ -670,6 +683,15 @@ impl SettingsWindow {
                             theme,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_always_on_top(cx))),
+                    )
+                    .child(
+                        toggle_row(
+                            "toggle-frameless",
+                            s.settings_frameless_mode,
+                            snap.frameless_mode,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_frameless_mode(cx))),
                     )
                     .child(
                         toggle_row(
