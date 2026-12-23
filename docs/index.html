@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simage — 极速、低占用的 Windows 原生 GPU 看图工具</title>
+  <meta name="description" content="Simage 是一款基于 Rust 与 GPUI 0.3 构建的现代 Windows GPU 加速看图软件。支持 40+ 图像与相机 RAW 格式、极低内存占用、无边框沉浸模式、交互式裁剪与实时取色，原生支持 Windows x64 与 ARM64。" />
+  <meta property="og:title" content="Simage — Fast, Low-Memory GPU Image Viewer for Windows" />
+  <meta property="og:description" content="Built with Rust & GPUI 0.3. Supports PNG, WebP, GIF, SVG, AVIF, HEIC, and Camera RAW with ultra-low memory footprint on Windows x64 & ARM64." />
+  <meta property="og:image" content="assets/screenshot-main.png" />
+  <link rel="icon" type="image/svg+xml" href="assets/simage.svg" />
+  <link rel="alternate icon" type="image/png" href="assets/simage.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <!-- Header / Navbar -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#" class="brand" aria-label="Simage Home">
+        <img src="assets/simage.png" alt="Simage" class="brand-logo" width="30" height="30" />
+        <span class="brand-name">Simage</span>
+        <span class="brand-version" id="nav-version">v0.3.3</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features" data-i18n="nav.features">核心特性</a>
+        <a href="#formats" data-i18n="nav.formats">支持格式</a>
+        <a href="#shortcuts" data-i18n="nav.shortcuts">快捷键</a>
+        <a href="#download" data-i18n="nav.download">下载安装</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="lang-toggle" class="icon-btn" type="button" title="Switch Language">EN</button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle Theme" title="切换主题">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+        <a href="https://github.com/lovebai/Simage" target="_blank" rel="noopener" class="github-btn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.4-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-content">
+        <a href="https://github.com/lovebai/Simage/releases" target="_blank" rel="noopener" class="pill-badge">
+          <span class="pill-dot"></span>
+          <span id="hero-badge-text" data-i18n="hero.badge">最新版本 v0.3.3 · 原生支持 Windows x64 &amp; ARM64</span>
+          <span aria-hidden="true">→</span>
+        </a>
+
+        <h1 class="hero-title" data-i18n-html="hero.title">
+          极速、轻盈的<br />
+          <span class="gradient-text">Windows 原生 GPU 看图工具</span>
+        </h1>
+
+        <p class="hero-subtitle" data-i18n="hero.subtitle">
+          基于 Rust 与 GPUI 0.3 打造，兼具秒开响应与极低内存占用。开箱支持 AVIF、HEIC、SVG、动态 GIF 与主流相机 RAW，提供无边框沉浸看图、可拖动裁剪与实时取色体验。
+        </p>
+
+        <div class="hero-cta">
+          <a id="btn-download-x64" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-primary">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span data-i18n="hero.downloadX64">下载 Windows 安装包 (x64)</span>
+          </a>
+          <a id="btn-download-arm64" href="#download" class="btn btn-secondary">
+            <span data-i18n="hero.downloadArm64">ARM64 原生版 / 便携版</span>
+          </a>
+        </div>
+
+        <div class="scoop-bar">
+          <span class="scoop-label">Scoop</span>
+          <code id="scoop-cmd">scoop bucket add simage https://github.com/lovebai/Simage &amp;&amp; scoop install simage/simage</code>
+          <button id="copy-scoop-btn" class="copy-btn" type="button" data-i18n="hero.copy">复制</button>
+        </div>
+
+        <!-- App Screenshot Showcase -->
+        <div class="showcase-wrap">
+          <div class="showcase-frame" id="screenshot-trigger" role="button" tabindex="0" aria-label="放大查看应用截图">
+            <img
+              src="assets/screenshot-main.png"
+              alt="Simage 应用主界面截图"
+              class="showcase-img"
+              loading="eager"
+            />
+            <div class="showcase-zoom-hint" data-i18n="hero.zoomHint">点击查看大图</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Highlights Strip -->
+    <section class="stats-strip">
+      <div class="container stats-grid">
+        <div class="stat-item">
+          <div class="stat-value">Rust + GPUI</div>
+          <div class="stat-label" data-i18n="stats.engine">原生 Direct3D GPU 硬件加速</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-value">40+</div>
+          <div class="stat-label" data-i18n="stats.formats">图像、动图、矢量与相机 RAW 格式</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-value" data-i18n="stats.memVal">极低内存</div>
+          <div class="stat-label" data-i18n="stats.memDesc">视口代理图 + mimalloc + 自动回收</div>
+        </div>
+        <div class="stat-item">
+          <div class="stat-value">x64 &amp; ARM64</div>
+          <div class="stat-label" data-i18n="stats.arch">Windows 10 / 11 双架构原生支持</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Grid -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="features.eyebrow">核心特性</span>
+          <h2 class="section-title" data-i18n="features.title">为专业与日常看图精心打磨</h2>
+          <p class="section-desc" data-i18n="features.desc">告别臃肿与卡顿，每一个细节都围绕“极速、轻量化、顺手”重新设计。</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="card">
+            <div class="card-icon blue">⚡</div>
+            <h3 data-i18n="feat.perf.title">低内存与秒级切换</h3>
+            <p data-i18n="feat.perf.desc">采用 2560px 视口代理图与按需无损原图升级，搭配定向预取、mimalloc 与 25 秒空闲自动内存回收，大幅降低长时间看图内存占用。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon purple">🎞️</div>
+            <h3 data-i18n="feat.formats.title">次世代格式与相机 RAW</h3>
+            <p data-i18n="feat.formats.desc">内置纯 Rust AVIF 解码器与双模式轻量 HEIC/HEIF 插件，无需安装 ImageMagick 或 FFmpeg；支持动态 GIF、SVG 智能背景及主流相机 RAW。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon cyan">🖼️</div>
+            <h3 data-i18n="feat.frameless.title">无边框沉浸与窗口自适应</h3>
+            <p data-i18n="feat.frameless.desc">按 F11 一键进入持久化无边框模式，直接拖拽画面移动窗口；按 F9 自动按图片比例调整窗口尺寸，支持置顶与一键设为壁纸。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon emerald">✂️</div>
+            <h3 data-i18n="feat.crop.title">交互式裁剪与安全保存</h3>
+            <p data-i18n="feat.crop.desc">支持自由与 1:1 / 4:3 / 16:9 / 3:2 比例裁剪，框选后可直接拖动裁剪区微调位置；支持带确认提示的覆盖保存原图 (Ctrl+S) 及多格式另存为。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon amber">🎨</div>
+            <h3 data-i18n="feat.tools.title">实时取色器与 EXIF 面板</h3>
+            <p data-i18n="feat.tools.desc">按 K 悬停实时取色并单击复制 HEX / RGB / HSL；按 I 展开侧边栏查看相机型号、镜头、光圈、快门、ISO 等完整拍摄参数。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon rose">🪟</div>
+            <h3 data-i18n="feat.win.title">深度 Windows 原生集成</h3>
+            <p data-i18n="feat.win.desc">独立设置窗口支持中英双语与深浅 DWM 标题栏同步；无需管理员权限即可独立注册右键菜单与文件关联，兼容 Windows Shell 缩略图缓存。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Supported Formats -->
+    <section id="formats" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="formats.eyebrow">格式兼容</span>
+          <h2 class="section-title" data-i18n="formats.title">一张图，通通打开</h2>
+          <p class="section-desc" data-i18n="formats.desc">从日常截图、网页动图到手机 HEIC 照片与单反 RAW 底片，全部开箱即用。</p>
+        </div>
+
+        <div class="formats-grid">
+          <div class="format-group">
+            <h3 data-i18n="formats.standard">常规与动图格式</h3>
+            <div class="tag-list">
+              <span class="tag">PNG</span><span class="tag">JPEG / JPG</span><span class="tag">Animated GIF</span>
+              <span class="tag">WebP</span><span class="tag">BMP</span><span class="tag">ICO</span>
+              <span class="tag">TIFF</span><span class="tag">TGA</span><span class="tag">QOI</span>
+              <span class="tag">PNM</span><span class="tag">HDR</span><span class="tag">EXR</span>
+              <span class="tag">Farbfeld</span>
+            </div>
+          </div>
+
+          <div class="format-group">
+            <h3 data-i18n="formats.nextgen">次世代与矢量格式</h3>
+            <div class="tag-list">
+              <span class="tag tag-accent">AVIF (Built-in)</span>
+              <span class="tag tag-accent">HEIC / HEIF</span>
+              <span class="tag tag-accent">SVG / SVGZ</span>
+              <span class="tag">JXR</span>
+            </div>
+            <p class="format-note" data-i18n="formats.nextgenNote">
+              AVIF 由纯 Rust 内置解码；HEIC/HEIF 随安装包内置轻量 libheif 插件，便携版亦支持一键在线安装。
+            </p>
+          </div>
+
+          <div class="format-group">
+            <h3 data-i18n="formats.raw">相机 RAW 格式</h3>
+            <div class="tag-list">
+              <span class="tag">DNG</span><span class="tag">CR2</span><span class="tag">CR3</span>
+              <span class="tag">NEF</span><span class="tag">ARW</span><span class="tag">ORF</span>
+              <span class="tag">RW2</span><span class="tag">PEF</span><span class="tag">RAF</span>
+              <span class="tag">SRW</span>
+            </div>
+            <p class="format-note" data-i18n="formats.rawNote">
+              结合 rawloader 与 Windows WIC 解码通道，自动读取 EXIF 方向与拍摄信息。
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Shortcuts -->
+    <section id="shortcuts" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="shortcuts.eyebrow">效率操作</span>
+          <h2 class="section-title" data-i18n="shortcuts.title">顺手的键盘快捷键</h2>
+          <p class="section-desc" data-i18n="shortcuts.desc">在软件内随时按 ? 或 F1 即可打开完整快捷键参考。</p>
+        </div>
+
+        <div class="shortcuts-grid">
+          <div class="shortcut-card">
+            <h3 data-i18n="sc.nav">浏览与缩放</h3>
+            <ul>
+              <li><span data-i18n="sc.prevNext">上一张 / 下一张</span><span class="keys"><kbd>←</kbd> <kbd>→</kbd> <kbd>Space</kbd></span></li>
+              <li><span data-i18n="sc.fit">适应窗口 / 100% 原大</span><span class="keys"><kbd>0</kbd> / <kbd>1</kbd></span></li>
+              <li><span data-i18n="sc.zoomLock">锁定缩放比例</span><span class="keys"><kbd>L</kbd></span></li>
+              <li><span data-i18n="sc.gallery">底部缩略图画廊</span><span class="keys"><kbd>G</kbd></span></li>
+              <li><span data-i18n="sc.slideshow">幻灯片播放</span><span class="keys"><kbd>S</kbd> / <kbd>F12</kbd></span></li>
+            </ul>
+          </div>
+
+          <div class="shortcut-card">
+            <h3 data-i18n="sc.win">窗口与视图</h3>
+            <ul>
+              <li><span data-i18n="sc.frameless">无边框沉浸模式</span><span class="keys"><kbd>F11</kbd></span></li>
+              <li><span data-i18n="sc.winfit">窗口自适应图片比例</span><span class="keys"><kbd>F9</kbd></span></li>
+              <li><span data-i18n="sc.ontop">窗口置顶</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></span></li>
+              <li><span data-i18n="sc.wallpaper">设为桌面壁纸</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd></span></li>
+              <li><span data-i18n="sc.theme">切换深色 / 浅色主题</span><span class="keys"><kbd>T</kbd></span></li>
+            </ul>
+          </div>
+
+          <div class="shortcut-card">
+            <h3 data-i18n="sc.edit">编辑与工具</h3>
+            <ul>
+              <li><span data-i18n="sc.crop">交互式裁剪（可拖动选区）</span><span class="keys"><kbd>C</kbd></span></li>
+              <li><span data-i18n="sc.save">保存覆盖原图 / 另存为</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></span></li>
+              <li><span data-i18n="sc.rotate">旋转 / 水平垂直翻转</span><span class="keys"><kbd>R</kbd> / <kbd>H</kbd> / <kbd>V</kbd></span></li>
+              <li><span data-i18n="sc.picker">实时取色器 / EXIF 面板</span><span class="keys"><kbd>K</kbd> / <kbd>I</kbd></span></li>
+              <li><span data-i18n="sc.settings">独立设置窗口</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>,</kbd></span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download Section -->
+    <section id="download" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-eyebrow" data-i18n="dl.eyebrow">立即体验</span>
+          <h2 class="section-title" data-i18n="dl.title">下载 Simage</h2>
+          <p class="section-desc" data-i18n="dl.desc">免费开源，支持 Windows 10 / 11（64位 x64 与原生 ARM64）。</p>
+        </div>
+
+        <div class="download-grid">
+          <div class="dl-card featured">
+            <div class="dl-badge" data-i18n="dl.recommended">推荐</div>
+            <h3>Windows x64</h3>
+            <p class="dl-sub" data-i18n="dl.x64Desc">适用于绝大多数 Intel / AMD 64位电脑。安装包已内置 HEIF 插件与可选右键菜单集成。</p>
+            <div class="dl-actions">
+              <a id="dl-x64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-block" data-i18n="dl.installer">下载安装程序 (.exe)</a>
+              <a id="dl-x64-zip" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.portable">下载便携版 (.zip)</a>
+            </div>
+          </div>
+
+          <div class="dl-card">
+            <div class="dl-badge subtle">ARM64</div>
+            <h3>Windows ARM64</h3>
+            <p class="dl-sub" data-i18n="dl.arm64Desc">专为骁龙 X Elite / Surface Pro ARM 等 Windows ARM64 设备原生编译，更低功耗与更高响应速度。</p>
+            <div class="dl-actions">
+              <a id="dl-arm64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary btn-block" data-i18n="dl.installer">下载安装程序 (.exe)</a>
+              <a id="dl-arm64-zip" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.portable">下载便携版 (.zip)</a>
+            </div>
+          </div>
+
+          <div class="dl-card">
+            <div class="dl-badge subtle">CLI</div>
+            <h3>Scoop Bucket</h3>
+            <p class="dl-sub" data-i18n="dl.scoopDesc">自动识别 x64 / ARM64 架构，一行命令安装并支持后续自动更新。</p>
+            <pre class="code-box"><code>scoop bucket add simage https://github.com/lovebai/Simage
+scoop install simage/simage
+simage --register</code></pre>
+            <a href="https://github.com/lovebai/Simage/releases" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.allReleases">查看全部历史版本与校验和 →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/simage.png" alt="Simage" width="24" height="24" />
+        <span>Simage</span>
+        <span class="footer-sep">·</span>
+        <span data-i18n="footer.license">基于 MITNC-1.0 开源协议发布</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/lovebai/Simage" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/lovebai/Simage/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/lovebai/Simage/issues" target="_blank" rel="noopener" data-i18n="footer.issues">反馈问题</a>
+        <a href="https://github.com/lovebai/Simage/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="lightbox" hidden aria-modal="true" role="dialog">
+    <button id="lightbox-close" class="lightbox-close" type="button" aria-label="关闭">✕</button>
+    <img src="assets/screenshot-main.png" alt="Simage 高清界面截图" class="lightbox-img" />
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
