@@ -108,7 +108,11 @@ pub fn render_viewer(
         .when(!viewer.frameless_mode, |el| {
             el.child(render_status_bar(viewer, theme, s, effective_zoom))
         })
-        // 5. Delete Confirmation Modal
+        // 5. Save Overwrite Confirmation Modal
+        .when(viewer.pending_save_confirm.is_some(), |el| {
+            el.child(render_save_confirm_overlay(viewer, theme, s, cx))
+        })
+        // 6. Delete Confirmation Modal
         .when(viewer.pending_delete_confirm, |el| {
             el.child(render_delete_confirm_overlay(viewer, theme, s, cx))
         })
@@ -280,10 +284,37 @@ fn render_toolbar(
                     ),
                 )
                 .child(
-                    icon_btn("btn-save", "icons/save.svg", s.save_as, false, false, theme)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.save_as_dialog(false, window, cx)
-                        })),
+                    icon_btn(
+                        "btn-save",
+                        "icons/save.svg",
+                        s.save,
+                        viewer.has_unsaved_edits(),
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.request_save_overwrite(
+                            this.crop_mode && this.crop_selection.is_some(),
+                            cx,
+                        )
+                    })),
+                )
+                .child(
+                    icon_btn(
+                        "btn-save-as",
+                        "icons/save_as.svg",
+                        s.save_as,
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save_as_dialog(
+                            this.crop_mode && this.crop_selection.is_some(),
+                            window,
+                            cx,
+                        )
+                    })),
                 )
                 .child(toolbar_divider(theme))
                 .child(
@@ -1150,6 +1181,22 @@ fn render_crop_bar(
                 )
                 .child(
                     div()
+                        .id("crop-overwrite-btn")
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface)
+                        .hover(move |st| st.bg(theme.surface_hover))
+                        .text_color(theme.text)
+                        .text_xs()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_save_overwrite(true, cx)
+                        }))
+                        .child(s.save),
+                )
+                .child(
+                    div()
                         .id("crop-save-btn")
                         .px(px(10.0))
                         .py(px(5.0))
@@ -1763,6 +1810,108 @@ fn render_status_bar(
         )
 }
 
+fn render_save_confirm_overlay(
+    viewer: &ImageViewer,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    let file_name = viewer
+        .current
+        .as_ref()
+        .and_then(|c| c.path.file_name())
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_string())
+        .unwrap_or_default();
+
+    div()
+        .id("save-confirm-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(theme.overlay_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(cx.listener(|this, _, _, cx| this.cancel_save_overwrite(cx)))
+        .child(
+            div()
+                .w(px(400.0))
+                .p(px(22.0))
+                .rounded(px(12.0))
+                .bg(theme.panel_bg)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.accent)
+                        .child(s.save_confirm_title),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.text)
+                        .child(s.save_confirm_desc),
+                )
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface)
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .child(file_name),
+                )
+                .child(
+                    div()
+                        .mt(px(4.0))
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("save-cancel-btn")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .bg(theme.surface)
+                                .hover(move |st| st.bg(theme.surface_hover))
+                                .text_xs()
+                                .text_color(theme.text)
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_save_overwrite(cx)
+                                }))
+                                .child(s.save_confirm_cancel),
+                        )
+                        .child(
+                            div()
+                                .id("save-ok-btn")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .bg(theme.accent)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(gpui::white())
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_save_overwrite(window, cx)
+                                }))
+                                .child(s.save_confirm_ok),
+                        ),
+                ),
+        )
+}
+
 fn render_delete_confirm_overlay(
     viewer: &ImageViewer,
     theme: Theme,
@@ -1946,6 +2095,17 @@ fn render_context_menu(
                         this.copy_current_path(cx);
                     }),
                 ),
+            )
+            .child(
+                ctx_menu_item("ctx-save", s.save, false, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.request_save_overwrite(
+                            this.crop_mode && this.crop_selection.is_some(),
+                            cx,
+                        );
+                    },
+                )),
             )
             .child(
                 ctx_menu_item("ctx-save-as", s.save_as, false, theme).on_click(cx.listener(

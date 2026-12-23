@@ -260,6 +260,15 @@ fn transform_image_owned(pixels: RgbaImage, transform: ImageTransform) -> RgbaIm
     img.into_rgba8()
 }
 
+/// Whether the file extension supports direct raster overwrite via `save_rgba_to_path`.
+pub fn can_overwrite_format(path: &Path) -> bool {
+    let ext = file_ext_lower(path);
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "bmp" | "webp" | "tif" | "tiff" | "ico" | "qoi" | "tga"
+    )
+}
+
 /// Save an RGBA image to disk, inferring format from file extension.
 pub fn save_rgba_to_path(rgba: &RgbaImage, path: &Path) -> Result<()> {
     let ext = path
@@ -1060,6 +1069,17 @@ mod tests {
         let mut rgba = RgbaImage::new(w, h);
         rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
         DecodedImage::from_single_rgba(rgba, "PNG".into(), "Rgba8".into())
+    }
+
+    #[test]
+    fn test_can_overwrite_format() {
+        assert!(super::can_overwrite_format(Path::new("a.png")));
+        assert!(super::can_overwrite_format(Path::new("photo.JPG")));
+        assert!(super::can_overwrite_format(Path::new("pic.webp")));
+        assert!(!super::can_overwrite_format(Path::new("icon.svg")));
+        assert!(!super::can_overwrite_format(Path::new("anim.gif")));
+        assert!(!super::can_overwrite_format(Path::new("raw.dng")));
+        assert!(!super::can_overwrite_format(Path::new("photo.heic")));
     }
 
     #[test]

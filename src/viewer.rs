@@ -1,8 +1,9 @@
 use crate::config::AppConfig;
 use crate::i18n::{Language, Strings, tr};
 use crate::image_loader::{
-    CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache, decode_image_file,
-    decode_thumbnail, sample_bgra_pixel, save_rgba_to_path,
+    CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache,
+    can_overwrite_format, decode_image_file, decode_thumbnail, sample_bgra_pixel,
+    save_rgba_to_path,
 };
 use crate::library::{
     ExifInfo, FileMetadataInfo, ImageLibrary, SortBy, SortOrder, read_exif_info,
@@ -187,6 +188,7 @@ pub struct ImageViewer {
     pub show_gallery: bool,
     pub show_info: bool,
     pub settings_window: Option<WindowHandle<SettingsWindow>>,
+    pub pending_save_confirm: Option<bool>,
     pub pending_delete_confirm: bool,
     pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
@@ -267,6 +269,7 @@ impl ImageViewer {
             color_picker_mode: false,
             picked_color: None,
             settings_window: None,
+            pending_save_confirm: None,
             pending_delete_confirm: false,
             context_menu_pos: None,
             frameless_mode: initial_frameless,
@@ -464,6 +467,118 @@ impl ImageViewer {
         .detach();
     }
 
+    pub fn has_unsaved_edits(&self) -> bool {
+        !self.transform.is_identity()
+            || self.current.as_ref().is_some_and(|c| c.is_cropped)
+            || (self.crop_mode && self.crop_selection.is_some())
+    }
+
+    pub fn request_save_overwrite(&mut self, crop_only: bool, cx: &mut Context<Self>) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        if crop_only && self.crop_selection.is_none() {
+            let msg = self.s().toast_crop_empty;
+            self.show_toast(msg, cx);
+            return;
+        }
+        if !can_overwrite_format(&current.path) {
+            let msg = self.s().toast_save_unsupported_format;
+            self.show_toast(msg, cx);
+            return;
+        }
+        self.pending_save_confirm = Some(crop_only);
+        cx.notify();
+    }
+
+    pub fn cancel_save_overwrite(&mut self, cx: &mut Context<Self>) {
+        if self.pending_save_confirm.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn confirm_save_overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(crop_only) = self.pending_save_confirm.take() else {
+            return;
+        };
+        let Some(current) = &self.current else {
+            cx.notify();
+            return;
+        };
+        let target_path = current.path.clone();
+        if !can_overwrite_format(&target_path) {
+            let msg = self.s().toast_save_unsupported_format;
+            self.show_toast(msg, cx);
+            return;
+        }
+
+        let rgba_to_save = if crop_only {
+            let Some(rect) = self.crop_selection else {
+                let msg = self.s().toast_crop_empty;
+                self.show_toast(msg, cx);
+                return;
+            };
+            let Some(cropped) = current.decoded.cropped(self.transform, rect) else {
+                return;
+            };
+            match cropped.transformed_first_rgba(ImageTransform::default()) {
+                Some(rgba) => rgba,
+                None => return,
+            }
+        } else {
+            match current.decoded.transformed_first_rgba(self.transform) {
+                Some(rgba) => rgba,
+                None => return,
+            }
+        };
+
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let save_path = target_path.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { save_rgba_to_path(&rgba_to_save, &save_path) })
+                .await;
+            let _ = this.update_in(cx, |viewer, window, cx| match res {
+                Ok(()) => {
+                    if let Some(old) = viewer.cache.remove(&target_path) {
+                        cx.drop_image(old.render_image, Some(window));
+                    }
+                    if let Some(old_thumb) = viewer.thumbnails.remove(&target_path) {
+                        cx.drop_image(old_thumb, Some(window));
+                    }
+                    viewer.meta_cache.remove(&target_path);
+
+                    let is_same_current = viewer
+                        .current
+                        .as_ref()
+                        .is_some_and(|c| c.path == target_path);
+                    if is_same_current {
+                        viewer.crop_mode = false;
+                        viewer.crop_selection = None;
+                        viewer.crop_dragging = false;
+                        viewer.transform.reset();
+                        viewer.load_image(target_path.clone(), Some(window), cx);
+                    }
+
+                    let msg = format!(
+                        "{}: {}",
+                        viewer.s().toast_save_overwritten,
+                        target_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                    );
+                    viewer.show_toast(msg, cx);
+                }
+                Err(e) => {
+                    viewer.show_toast(format!("Save failed: {}", e), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn save_as_dialog(
         &mut self,
         crop_only: bool,
@@ -638,6 +753,7 @@ impl ImageViewer {
         self.crop_selection = None;
         self.crop_dragging = false;
         self.picked_color = None;
+        self.pending_save_confirm = None;
         if !self.zoom_locked {
             self.zoom_mode = ZoomMode::FitToWindow;
         }
@@ -1810,12 +1926,26 @@ impl ImageViewer {
             return;
         }
 
+        // Handle Save overwrite confirmation modal keys
+        if self.pending_save_confirm.is_some() {
+            match key {
+                "enter" => self.confirm_save_overwrite(window, cx),
+                "escape" => self.cancel_save_overwrite(cx),
+                _ => {}
+            }
+            return;
+        }
+
         match (ctrl, shift, alt, key) {
             (true, false, false, ",") => self.open_settings(SettingsTab::General, window, cx),
             (true, false, false, "o") => self.open_file_dialog(window, cx),
             (true, true, false, "o") => self.open_folder_dialog(window, cx),
-            (true, false, false, "s") => self.save_as_dialog(false, window, cx),
-            (true, true, false, "s") => self.save_as_dialog(self.crop_mode, window, cx),
+            (true, false, false, "s") => {
+                self.request_save_overwrite(self.crop_mode && self.crop_selection.is_some(), cx)
+            }
+            (true, true, false, "s") => {
+                self.save_as_dialog(self.crop_mode && self.crop_selection.is_some(), window, cx)
+            }
             (true, true, false, "t") => self.toggle_always_on_top(window, cx),
             (true, true, false, "w") => self.set_current_as_wallpaper(cx),
             (true, false, false, "r") => self.rotate_right(cx),

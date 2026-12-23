@@ -50,6 +50,7 @@ impl Language {
 pub struct Strings {
     pub open_image: &'static str,
     pub open_folder: &'static str,
+    pub save: &'static str,
     pub save_as: &'static str,
     pub prev: &'static str,
     pub next: &'static str,
@@ -188,6 +189,12 @@ pub struct Strings {
     pub picker_copy_rgb: &'static str,
     pub picker_copy_hsl: &'static str,
 
+    // Save overwrite confirm dialog
+    pub save_confirm_title: &'static str,
+    pub save_confirm_desc: &'static str,
+    pub save_confirm_ok: &'static str,
+    pub save_confirm_cancel: &'static str,
+
     // Delete confirm dialog
     pub delete_confirm_title: &'static str,
     pub delete_confirm_desc: &'static str,
@@ -229,6 +236,8 @@ pub struct Strings {
     pub toast_crop_applied: &'static str,
     pub toast_crop_empty: &'static str,
     pub toast_saved: &'static str,
+    pub toast_save_overwritten: &'static str,
+    pub toast_save_unsupported_format: &'static str,
     pub toast_picker_on: &'static str,
     pub toast_picker_off: &'static str,
     pub toast_copied_color: &'static str,
@@ -242,7 +251,8 @@ pub fn tr(lang: Language) -> Strings {
         Language::Zh => Strings {
             open_image: "打开图片 (Ctrl+O)",
             open_folder: "打开文件夹 (Ctrl+Shift+O)",
-            save_as: "另存为 (Ctrl+S)",
+            save: "保存并覆盖原图 (Ctrl+S)",
+            save_as: "另存为 (Ctrl+Shift+S)",
             prev: "上一张 (←)",
             next: "下一张 (→)",
             rotate_left: "逆时针旋转 90° (,)",
@@ -375,6 +385,11 @@ pub fn tr(lang: Language) -> Strings {
             picker_copy_rgb: "复制 RGB",
             picker_copy_hsl: "复制 HSL",
 
+            save_confirm_title: "确认覆盖原图",
+            save_confirm_desc: "保存操作将直接覆盖原始图片文件且无法撤销，确定要继续吗？",
+            save_confirm_ok: "覆盖保存 (Enter)",
+            save_confirm_cancel: "取消 (Esc)",
+
             delete_confirm_title: "确认移至回收站",
             delete_confirm_desc: "确定要将此图片移至系统回收站吗？",
             delete_confirm_ok: "移至回收站 (Enter)",
@@ -412,6 +427,8 @@ pub fn tr(lang: Language) -> Strings {
             toast_crop_applied: "已应用裁剪 (可按 Ctrl+S 另存为)",
             toast_crop_empty: "请先在图片上框选有效裁剪区域",
             toast_saved: "图片已保存",
+            toast_save_overwritten: "已覆盖原图",
+            toast_save_unsupported_format: "当前格式不支持直接覆盖，请使用另存为 (Ctrl+Shift+S)",
             toast_picker_on: "已开启颜色拾取器 (点击图片复制 HEX)",
             toast_picker_off: "已关闭颜色拾取器",
             toast_copied_color: "已复制颜色值",
@@ -422,7 +439,8 @@ pub fn tr(lang: Language) -> Strings {
         Language::En => Strings {
             open_image: "Open Image (Ctrl+O)",
             open_folder: "Open Folder (Ctrl+Shift+O)",
-            save_as: "Save As (Ctrl+S)",
+            save: "Save & Overwrite (Ctrl+S)",
+            save_as: "Save As (Ctrl+Shift+S)",
             prev: "Previous Image (←)",
             next: "Next Image (→)",
             rotate_left: "Rotate Left 90° (,)",
@@ -555,6 +573,11 @@ pub fn tr(lang: Language) -> Strings {
             picker_copy_rgb: "Copy RGB",
             picker_copy_hsl: "Copy HSL",
 
+            save_confirm_title: "Overwrite Original Image",
+            save_confirm_desc: "This will directly overwrite the original image file and cannot be undone. Continue?",
+            save_confirm_ok: "Overwrite (Enter)",
+            save_confirm_cancel: "Cancel (Esc)",
+
             delete_confirm_title: "Move to Recycle Bin",
             delete_confirm_desc: "Are you sure you want to move this image to the Recycle Bin?",
             delete_confirm_ok: "Move to Trash (Enter)",
@@ -592,6 +615,8 @@ pub fn tr(lang: Language) -> Strings {
             toast_crop_applied: "Crop applied (press Ctrl+S to Save As)",
             toast_crop_empty: "Drag on the image to select a valid crop region first",
             toast_saved: "Image saved",
+            toast_save_overwritten: "Saved & overwritten",
+            toast_save_unsupported_format: "This format cannot be overwritten directly; please use Save As (Ctrl+Shift+S)",
             toast_picker_on: "Color picker active (click image to copy HEX)",
             toast_picker_off: "Color picker disabled",
             toast_copied_color: "Copied color to clipboard",
@@ -607,7 +632,7 @@ pub fn shortcuts_list(lang: Language) -> Vec<(&'static str, &'static str)> {
         Language::Zh => vec![
             ("Ctrl+O / Ctrl+Shift+O", "打开图片 / 打开文件夹"),
             ("Ctrl+C / Ctrl+Shift+C", "复制图片 / 复制完整路径"),
-            ("Ctrl+S", "另存为 (支持 PNG/JPG/WebP/BMP/TIFF)"),
+            ("Ctrl+S / Ctrl+Shift+S", "保存覆盖原图 / 另存为"),
             ("← / → / 空格 / Backspace", "上一张 / 下一张"),
             ("Home / End", "第一张 / 最后一张"),
             ("鼠标滚轮 / + / −", "放大 / 缩小"),
@@ -630,7 +655,7 @@ pub fn shortcuts_list(lang: Language) -> Vec<(&'static str, &'static str)> {
         Language::En => vec![
             ("Ctrl+O / Ctrl+Shift+O", "Open image / Open folder"),
             ("Ctrl+C / Ctrl+Shift+C", "Copy image / Copy full path"),
-            ("Ctrl+S", "Save As (PNG/JPG/WebP/BMP/TIFF)"),
+            ("Ctrl+S / Ctrl+Shift+S", "Save & overwrite / Save As"),
             ("← / → / Space / Backspace", "Previous / Next image"),
             ("Home / End", "First / Last image"),
             ("Mouse Wheel / + / −", "Zoom in / Zoom out"),
