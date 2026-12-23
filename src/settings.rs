@@ -1384,7 +1384,7 @@ impl SettingsWindow {
                                     .text_xs()
                                     .text_color(theme.text_muted)
                                     .child(format!(
-                                        "{}: v{}   •   {}: MIT",
+                                        "{}: v{}   •   {}: MITNC-1.0",
                                         s.settings_about_version,
                                         APP_VERSION,
                                         s.settings_about_license

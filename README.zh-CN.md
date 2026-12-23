@@ -8,7 +8,7 @@
   <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/github/v/release/lovebai/Simage?style=flat-square&color=2563eb" alt="GitHub Release" /></a>
   <a href="https://github.com/lovebai/Simage/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/lovebai/Simage/release.yml?style=flat-square" alt="Build Status" /></a>
   <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-green?style=flat-square" alt="MITNC-1.0 License" /></a>
 </p>
 
 <p align="center">
@@ -137,4 +137,4 @@ git push origin v0.2.2
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源，你可以自由使用、修改与分发。
+本项目基于 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（[the-shop/mitnc](https://github.com/the-shop/mitnc)）开源。
