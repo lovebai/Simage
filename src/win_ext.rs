@@ -849,7 +849,6 @@ pub fn ensure_com_initialized() {
     imp::ensure_com_initialized();
 }
 
-#[allow(dead_code)]
 pub fn trim_process_working_set() {
     imp::trim_process_working_set();
 }

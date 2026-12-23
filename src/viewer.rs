@@ -218,6 +218,7 @@ pub struct ImageViewer {
     pub _thumb_task: Option<Task<()>>,
     pub _transform_task: Option<Task<()>>,
     pub _fullres_task: Option<Task<()>>,
+    pub _idle_trim_task: Option<Task<()>>,
     pub _heif_install_task: Option<Task<()>>,
 }
 
@@ -297,6 +298,7 @@ impl ImageViewer {
             _thumb_task: None,
             _transform_task: None,
             _fullres_task: None,
+            _idle_trim_task: None,
             _heif_install_task: None,
         };
 
@@ -846,7 +848,7 @@ impl ImageViewer {
                 .cloned()
                 .unwrap_or_else(|| (FileMetadataInfo::from_path(&path), None));
             if let Some(prev) = self.current.take() {
-                self.drop_loaded_display(prev, window, cx);
+                self.drop_loaded_display(prev, window.as_deref_mut(), cx);
             }
             self.current = Some(self.build_loaded_display(path, decoded, file_meta, exif));
             self.loading_path = None;
@@ -856,6 +858,9 @@ impl ImageViewer {
             }
             self.schedule_prefetch(cx);
             self.schedule_visible_thumbnails(cx);
+            if let Some(win) = window {
+                self.schedule_idle_memory_trim(win, cx);
+            }
             cx.notify();
             return;
         }
@@ -910,6 +915,9 @@ impl ImageViewer {
                     }
                     viewer.schedule_prefetch(cx);
                     viewer.schedule_visible_thumbnails(cx);
+                    if let Some(w) = win.as_deref_mut() {
+                        viewer.schedule_idle_memory_trim(w, cx);
+                    }
                 }
                 Err(err) => {
                     viewer.error_needs_heif_plugin = crate::image_loader::is_heif_path(&load_path)
@@ -1008,6 +1016,48 @@ impl ImageViewer {
             }
             win_ext::trim_process_working_set();
         }
+    }
+
+    /// Reclaim memory when the viewer is idle: drop all prefetched/non-current cached images,
+    /// clear hidden thumbnails, and trim the Windows process working set.
+    pub fn shrink_memory_for_idle(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self._prefetch_task = None;
+        let keep_path = self.current.as_ref().map(|c| c.path.clone());
+        let evicted = self.cache.retain_only(keep_path.as_deref());
+        let mut released_any = !evicted.is_empty();
+        for item in evicted {
+            cx.drop_image(item.render_image, window.as_deref_mut());
+        }
+        if !self.show_gallery || self.frameless_mode {
+            let drained = self.thumbnails.drain_all();
+            if !drained.is_empty() {
+                released_any = true;
+                for old_thumb in drained {
+                    cx.drop_image(old_thumb, window.as_deref_mut());
+                }
+            }
+        }
+        if released_any {
+            win_ext::trim_process_working_set();
+        }
+    }
+
+    pub fn schedule_idle_memory_trim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gen_id = self.load_generation;
+        self._idle_trim_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(25))
+                .await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if viewer.load_generation == gen_id && !viewer.slideshow_active {
+                    viewer.shrink_memory_for_idle(Some(window), cx);
+                }
+            });
+        }));
     }
 
     pub fn schedule_visible_thumbnails(&mut self, cx: &mut Context<Self>) {
