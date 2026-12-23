@@ -1,6 +1,7 @@
 (() => {
   const REPO = "lovebai/Simage";
-  const DEFAULT_TAG = "v0.3.3";
+  const RELEASE_CACHE_KEY = "simage-latest-release-v1";
+  const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
 
   const I18N = {
     zh: {
@@ -9,7 +10,7 @@
       "nav.formats": "支持格式",
       "nav.shortcuts": "快捷键",
       "nav.download": "下载安装",
-      "hero.badge": "最新版本 {tag} · 原生支持 Windows x64 & ARM64",
+      "hero.badge": "最新版本{tagSpace} · 原生支持 Windows x64 & ARM64",
       "hero.title": '极速、轻盈的<br /><span class="gradient-text">Windows 原生 GPU 看图工具</span>',
       "hero.subtitle":
         "基于 Rust 与 GPUI 0.3 打造，兼具秒开响应与极低内存占用。开箱支持 AVIF、HEIC、SVG、动态 GIF 与主流相机 RAW，提供无边框沉浸看图、可拖动裁剪与实时取色体验。",
@@ -75,8 +76,8 @@
       "sc.picker": "实时取色器 / EXIF 面板",
       "sc.settings": "独立设置窗口",
       "dl.eyebrow": "立即体验",
-      "dl.title": "下载 Simage",
-      "dl.desc": "免费开源，支持 Windows 10 / 11（64位 x64 与原生 ARM64）。",
+      "dl.title": "下载 Simage{tagSpace}",
+      "dl.desc": "免费开源，支持 Windows 10 / 11（64位 x64 与原生 ARM64）{publishedMeta}。",
       "dl.recommended": "推荐",
       "dl.x64Desc": "适用于绝大多数 Intel / AMD 64位电脑。安装包已内置 HEIF 插件与可选右键菜单集成。",
       "dl.arm64Desc": "专为骁龙 X Elite / Surface Pro ARM 等 Windows ARM64 设备原生编译，更低功耗与更高响应速度。",
@@ -93,7 +94,7 @@
       "nav.formats": "Formats",
       "nav.shortcuts": "Shortcuts",
       "nav.download": "Download",
-      "hero.badge": "Latest {tag} · Native Windows x64 & ARM64",
+      "hero.badge": "Latest{tagSpace} · Native Windows x64 & ARM64",
       "hero.title": 'Fast, Lightweight<br /><span class="gradient-text">GPU Image Viewer for Windows</span>',
       "hero.subtitle":
         "Built with Rust & GPUI 0.3 for instant startup and ultra-low memory usage. Open AVIF, HEIC, SVG, animated GIF, and Camera RAW out of the box with frameless mode, draggable crop, and live color picking.",
@@ -159,8 +160,8 @@
       "sc.picker": "Color picker / EXIF panel",
       "sc.settings": "Standalone Settings",
       "dl.eyebrow": "Get Started",
-      "dl.title": "Download Simage",
-      "dl.desc": "Free and open-source for Windows 10 / 11 (x64 & native ARM64).",
+      "dl.title": "Download Simage{tagSpace}",
+      "dl.desc": "Free and open-source for Windows 10 / 11 (x64 & native ARM64){publishedMeta}.",
       "dl.recommended": "Recommended",
       "dl.x64Desc": "For standard Intel / AMD 64-bit PCs. Installer bundles the HEIF codec plugin and optional Explorer integration.",
       "dl.arm64Desc": "Natively compiled for Snapdragon X Elite, Surface Pro ARM, and Windows ARM64 devices with lower power draw.",
@@ -173,10 +174,24 @@
     },
   };
 
-  let currentTag = DEFAULT_TAG;
+  let currentTag = "";
+  let currentPublishedDate = "";
   let currentLang =
     localStorage.getItem("simage-lang") ||
     (navigator.language && navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en");
+
+  function formatTemplate(str) {
+    const tagSpace = currentTag ? ` ${currentTag}` : "";
+    const publishedMeta = currentPublishedDate
+      ? currentLang === "zh"
+        ? ` · 发布于 ${currentPublishedDate}`
+        : ` · Released ${currentPublishedDate}`
+      : "";
+    return str
+      .replace(/\{tag\}/g, currentTag || "Latest")
+      .replace(/\{tagSpace\}/g, tagSpace)
+      .replace(/\{publishedMeta\}/g, publishedMeta);
+  }
 
   function applyLang(lang) {
     currentLang = lang;
@@ -188,15 +203,20 @@
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const key = el.getAttribute("data-i18n");
       if (dict[key]) {
-        el.textContent = dict[key].replace("{tag}", currentTag);
+        el.textContent = formatTemplate(dict[key]);
       }
     });
     document.querySelectorAll("[data-i18n-html]").forEach((el) => {
       const key = el.getAttribute("data-i18n-html");
       if (dict[key]) {
-        el.innerHTML = dict[key].replace("{tag}", currentTag);
+        el.innerHTML = formatTemplate(dict[key]);
       }
     });
+
+    const navVer = document.getElementById("nav-version");
+    if (navVer) {
+      navVer.textContent = currentTag || (lang === "zh" ? "最新版" : "Latest");
+    }
 
     const langBtn = document.getElementById("lang-toggle");
     if (langBtn) langBtn.textContent = lang === "zh" ? "EN" : "中文";
@@ -281,8 +301,55 @@
     if (e.key === "Escape" && lightbox && !lightbox.hidden) closeLightbox();
   });
 
-  // Fetch latest GitHub Release assets dynamically
+  // Apply release metadata & download URLs to the page
+  function applyReleaseData(data) {
+    if (!data || !data.tag_name) return;
+
+    currentTag = data.tag_name;
+    currentPublishedDate = data.published_at ? String(data.published_at).slice(0, 10) : "";
+    applyLang(currentLang);
+
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const findAsset = (re) => assets.find((a) => re.test(a.name))?.browser_download_url;
+
+    const x64Setup = findAsset(/Setup-.*-win64\.exe$/i);
+    const x64Zip = findAsset(/-win64-portable\.zip$/i);
+    const arm64Setup = findAsset(/Setup-.*-win-arm64\.exe$/i);
+    const arm64Zip = findAsset(/-win-arm64-portable\.zip$/i);
+    const releaseUrl = data.html_url || `https://github.com/${REPO}/releases/latest`;
+
+    const setHref = (id, url) => {
+      const el = document.getElementById(id);
+      if (el && url) el.href = url;
+    };
+
+    setHref("btn-download-x64", x64Setup || releaseUrl);
+    setHref("dl-x64-setup", x64Setup || releaseUrl);
+    setHref("dl-x64-zip", x64Zip || releaseUrl);
+    setHref("dl-arm64-setup", arm64Setup || releaseUrl);
+    setHref("dl-arm64-zip", arm64Zip || releaseUrl);
+  }
+
+  // Fetch latest GitHub Release automatically with short-lived cache to avoid rate limits
   async function loadLatestRelease() {
+    let cachedFresh = false;
+    try {
+      const raw = localStorage.getItem(RELEASE_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.data && parsed.data.tag_name) {
+          applyReleaseData(parsed.data);
+          if (Date.now() - (parsed.ts || 0) < RELEASE_CACHE_TTL_MS) {
+            cachedFresh = true;
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (cachedFresh) return;
+
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
@@ -295,32 +362,17 @@
       const data = await res.json();
       if (!data.tag_name) return;
 
-      currentTag = data.tag_name;
-      const navVer = document.getElementById("nav-version");
-      if (navVer) navVer.textContent = currentTag;
-      applyLang(currentLang);
-
-      const assets = Array.isArray(data.assets) ? data.assets : [];
-      const findAsset = (re) => assets.find((a) => re.test(a.name))?.browser_download_url;
-
-      const x64Setup = findAsset(/Setup-.*-win64\.exe$/i);
-      const x64Zip = findAsset(/-win64-portable\.zip$/i);
-      const arm64Setup = findAsset(/Setup-.*-win-arm64\.exe$/i);
-      const arm64Zip = findAsset(/-win-arm64-portable\.zip$/i);
-      const releaseUrl = data.html_url || `https://github.com/${REPO}/releases/latest`;
-
-      const setHref = (id, url) => {
-        const el = document.getElementById(id);
-        if (el && url) el.href = url;
-      };
-
-      setHref("btn-download-x64", x64Setup || releaseUrl);
-      setHref("dl-x64-setup", x64Setup || releaseUrl);
-      setHref("dl-x64-zip", x64Zip || releaseUrl);
-      setHref("dl-arm64-setup", arm64Setup || releaseUrl);
-      setHref("dl-arm64-zip", arm64Zip || releaseUrl);
+      applyReleaseData(data);
+      try {
+        localStorage.setItem(
+          RELEASE_CACHE_KEY,
+          JSON.stringify({ ts: Date.now(), data })
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
     } catch {
-      // Keep graceful defaults on offline/rate-limited environments
+      // Keep cached or generic fallback on offline/rate-limited environments
     }
   }
 
