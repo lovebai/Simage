@@ -1,5 +1,5 @@
 {
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "A fast, modern, GPU-accelerated image viewer built with Rust and GPUI.",
   "homepage": "https://github.com/lovebai/Simage",
   "license": {
@@ -8,8 +8,8 @@
   },
   "architecture": {
     "64bit": {
-      "url": "https://github.com/lovebai/Simage/releases/download/v0.3.2/Simage-v0.3.2-win64-portable.zip",
-      "hash": "f7fcc20c8e4cf450745f4fe44a71b7455d0f418d9e77e642649647d74e71c737"
+      "url": "https://github.com/lovebai/Simage/releases/download/v0.3.3/Simage-v0.3.3-win64-portable.zip",
+      "hash": "1621bc2bfc1f01690702e39634c7ff21388654734981b18d55477e10f7d9a21f"
     }
   },
   "bin": "simage.exe",
