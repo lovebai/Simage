@@ -171,14 +171,23 @@ impl HeifLibrary {
     fn load(path: &Path) -> Result<Self> {
         #[cfg(target_os = "windows")]
         let lib: libloading::Library = {
-            // LOAD_WITH_ALTERED_SEARCH_PATH (0x00000008) lets Windows resolve sibling DLLs
-            // such as `libde265.dll` from the same `codecs\` directory without mutating process PATH.
+            // Search the DLL's own `codecs\` directory first so sibling dependencies
+            // (`libde265.dll`, `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`)
+            // resolve cleanly even on a fresh Windows system without VC++ Redistributable.
+            const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x00000100;
+            const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x00001000;
             const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x00000008;
             unsafe {
                 libloading::os::windows::Library::load_with_flags(
                     path,
-                    LOAD_WITH_ALTERED_SEARCH_PATH,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
                 )
+                .or_else(|_| {
+                    libloading::os::windows::Library::load_with_flags(
+                        path,
+                        LOAD_WITH_ALTERED_SEARCH_PATH,
+                    )
+                })
                 .map(libloading::Library::from)
                 .with_context(|| format!("Failed to load {}", path.display()))?
             }

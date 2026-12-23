@@ -48,13 +48,13 @@ jobs:
         run: |
           cargo build --release
 
-      - name: Build lightweight HEIF codec DLL bundle (libheif + libde265)
+      - name: Build lightweight HEIF codec DLL bundle (libheif + libde265 + MSVC CRT)
         shell: pwsh
         run: |
           $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
           if ($vcpkgRoot -and (Test-Path "$vcpkgRoot\vcpkg.exe")) {
-            Write-Host "Installing libheif[hevc]:x64-windows via vcpkg..."
-            & "$vcpkgRoot\vcpkg.exe" install "libheif[hevc]:x64-windows"
+            Write-Host "Installing libheif[core,libde265]:x64-windows via vcpkg..."
+            & "$vcpkgRoot\vcpkg.exe" install "libheif[core,libde265]:x64-windows"
             if ($LASTEXITCODE -eq 0) {
               $binDir = "$vcpkgRoot\installed\x64-windows\bin"
               New-Item -ItemType Directory -Path "codecs" -Force | Out-Null
@@ -64,6 +64,51 @@ jobs:
               if ((Test-Path "codecs\heif.dll") -and -not (Test-Path "codecs\libheif.dll")) {
                 Copy-Item "codecs\heif.dll" "codecs\libheif.dll" -Force
               }
+
+              # Bundle app-local MSVC C++ runtime DLLs so clean Windows machines without
+              # Visual C++ 2015-2022 Redistributable can load libheif.dll & libde265.dll.
+              $crtDlls = @("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+              $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+              $crtDir = $null
+              if (Test-Path $vswhere) {
+                $vsPath = & $vswhere -latest -products * -property installationPath
+                if ($vsPath) {
+                  $crtDir = Get-ChildItem -Path "$vsPath\VC\Redist\MSVC" -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match '\\x64\\' } |
+                    Sort-Object FullName -Descending |
+                    Select-Object -First 1 -ExpandProperty FullName
+                }
+              }
+              foreach ($dllName in $crtDlls) {
+                $src = $null
+                if ($crtDir -and (Test-Path (Join-Path $crtDir $dllName))) {
+                  $src = Join-Path $crtDir $dllName
+                } elseif (Test-Path "C:\Windows\System32\$dllName") {
+                  $src = "C:\Windows\System32\$dllName"
+                }
+                if ($src) {
+                  Copy-Item $src -Destination "codecs\$dllName" -Force
+                } else {
+                  Write-Warning "Could not locate $dllName for app-local bundling."
+                }
+              }
+
+              # Smoke-test that libheif.dll loads and has HEVC decoder enabled
+              $smokeCode = 'using System; using System.Runtime.InteropServices; public class HeifSmoke { [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string path, IntPtr hFile, uint flags); [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Ansi)] public static extern IntPtr GetProcAddress(IntPtr hMod, string name); [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int FnHaveDec(int fmt); }'
+              Add-Type -TypeDefinition $smokeCode
+              $fullDll = (Resolve-Path "codecs\libheif.dll").Path
+              $h = [HeifSmoke]::LoadLibraryExW($fullDll, [IntPtr]::Zero, 0x1100)
+              if ($h -eq [IntPtr]::Zero) {
+                throw "Smoke test failed: LoadLibraryExW($fullDll) returned 0 (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
+              }
+              $haveDecPtr = [HeifSmoke]::GetProcAddress($h, "heif_have_decoder_for_format")
+              $haveDec = [Runtime.InteropServices.Marshal]::GetDelegateForFunctionPointer($haveDecPtr, [HeifSmoke+FnHaveDec])
+              $hasHevc = $haveDec.Invoke(1)
+              Write-Host "Smoke test passed: libheif.dll loaded, hasHevc=$hasHevc"
+              if ($hasHevc -eq 0) {
+                throw "Smoke test failed: libheif.dll does not have HEVC decoder enabled!"
+              }
+
               New-Item -ItemType Directory -Path "dist" -Force | Out-Null
               Compress-Archive -Path "codecs\*.dll" -DestinationPath "dist\simage-heif-codec-win64.zip" -Force
               Get-ChildItem -Path "codecs" -File

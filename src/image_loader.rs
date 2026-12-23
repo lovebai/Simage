@@ -472,21 +472,40 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
         return Err(anyhow!("Failed to decode .avif image."));
     }
 
-    // 3. HEIC / HEIF -> Windows WIC (hardware) -> Dynamic libheif DLL (bundled or user plugin) -> CLI fallback
+    // 3. HEIC / HEIF -> Windows WIC (hardware) -> Dynamic libheif DLL (bundled or user plugin)
+    //    -> Built-in AV1 (for AV1-in-HEIF) -> CLI fallback -> Standard image fallback
     if HEIF_EXTENSIONS.contains(&ext.as_str()) {
         let fmt = ext.to_ascii_uppercase();
         if let Ok(decoded) = decode_via_wic(path, &fmt) {
             return Ok(decoded);
         }
-        if let Ok(rgba) = crate::heif_codec::decode_heif_via_dll(path) {
-            return Ok(DecodedImage::from_single_rgba(
-                rgba,
-                fmt,
-                "RGBA8 (libheif)".to_string(),
-            ));
+        let dll_err = match crate::heif_codec::decode_heif_via_dll(path) {
+            Ok(rgba) => {
+                return Ok(DecodedImage::from_single_rgba(
+                    rgba,
+                    fmt,
+                    "RGBA8 (libheif)".to_string(),
+                ));
+            }
+            Err(e) => Some(e),
+        };
+        if let Ok(decoded) = decode_avif_builtin(path) {
+            return Ok(decoded);
         }
         if let Ok(decoded) = decode_via_external_cli(path, &fmt) {
             return Ok(decoded);
+        }
+        if let Ok(decoded) = decode_standard_image(path) {
+            return Ok(decoded);
+        }
+        if crate::heif_codec::plugin_status().is_available() {
+            if let Some(err) = dll_err {
+                return Err(anyhow!(
+                    "Failed to decode .{} image (libheif): {:#}",
+                    ext,
+                    err
+                ));
+            }
         }
         return Err(anyhow!(
             "Failed to decode .{} image. Install the lightweight HEIC codec plugin (~2MB) or Windows HEIF/HEVC extension.",
