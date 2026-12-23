@@ -826,7 +826,11 @@ fn render_canvas_content(
                         div()
                             .text_xs()
                             .text_color(theme.text_muted)
-                            .child(err.clone()),
+                            .child(if viewer.error_needs_heif_plugin {
+                                s.error_heif_decode_hint.to_string()
+                            } else {
+                                err.clone()
+                            }),
                     )
                     .when(viewer.error_needs_heif_plugin, |el| {
                         let installing = viewer.installing_heif_plugin;

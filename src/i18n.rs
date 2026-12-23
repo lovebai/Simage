@@ -162,6 +162,7 @@ pub struct Strings {
     pub decoding: &'static str,
     pub loading: &'static str,
     pub error_title: &'static str,
+    pub error_heif_decode_hint: &'static str,
 
     // Info panel
     pub info_title: &'static str,
@@ -374,6 +375,7 @@ pub fn tr(lang: Language) -> Strings {
             decoding: "正在解码图片...",
             loading: "加载中...",
             error_title: "无法显示此图片",
+            error_heif_decode_hint: "无法解码此 HEIC/HEIF 图片。请点击下方按钮一键安装轻量 HEIC 解码插件 (~2MB)，或安装 Windows HEIF/HEVC 扩展。",
 
             info_title: "图片属性",
             info_file: "文件名",
@@ -575,6 +577,7 @@ pub fn tr(lang: Language) -> Strings {
             decoding: "Decoding image...",
             loading: "Loading...",
             error_title: "Unable to Display Image",
+            error_heif_decode_hint: "Failed to decode this HEIC/HEIF image. Click below to install the lightweight HEIC codec plugin (~2MB), or install the Windows HEIF/HEVC extension.",
 
             info_title: "Image Properties",
             info_file: "File",
