@@ -127,11 +127,15 @@ pub fn render_viewer(
         .when(!viewer.frameless_mode, |el| {
             el.child(render_status_bar(viewer, theme, s, effective_zoom))
         })
-        // 5. Save Overwrite Confirmation Modal
+        // 5. Window-level Right-Click Context Menu (renders above toolbar/gallery/statusbar)
+        .when_some(viewer.context_menu_pos, |el, pos| {
+            el.child(render_context_menu(viewer, pos, vp, theme, s, cx))
+        })
+        // 6. Save Overwrite Confirmation Modal
         .when(viewer.pending_save_confirm.is_some(), |el| {
             el.child(render_save_confirm_overlay(viewer, theme, s, cx))
         })
-        // 6. Delete Confirmation Modal
+        // 7. Delete Confirmation Modal
         .when(viewer.pending_delete_confirm, |el| {
             el.child(render_delete_confirm_overlay(viewer, theme, s, cx))
         })
@@ -773,10 +777,6 @@ fn render_canvas(
         // Floating Crop Action Bar
         .when(viewer.crop_mode, |el| {
             el.child(render_crop_bar(viewer, theme, s, cx))
-        })
-        // Canvas Right-Click Context Menu
-        .when_some(viewer.context_menu_pos, |el, pos| {
-            el.child(render_context_menu(viewer, pos, canvas_size, theme, s, cx))
         })
         // Toast notification banner
         .when_some(viewer.toast_message.clone(), |el, msg| {
@@ -2104,6 +2104,7 @@ fn ctx_menu_item(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .flex_shrink_0()
         .w_full()
         .px(px(12.0))
         .py(px(6.0))
@@ -2116,47 +2117,53 @@ fn ctx_menu_item(
 }
 
 fn ctx_menu_sep(theme: Theme) -> impl IntoElement {
-    div().w_full().h(px(1.0)).my(px(4.0)).bg(theme.border)
+    div()
+        .flex_shrink_0()
+        .w_full()
+        .h(px(1.0))
+        .my(px(4.0))
+        .bg(theme.border)
 }
 
 fn render_context_menu(
     viewer: &ImageViewer,
     pos: Point<Pixels>,
-    canvas_size: Size<Pixels>,
+    viewport_size: Size<Pixels>,
     theme: Theme,
     s: Strings,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
     let has_img = viewer.current.is_some();
-    let menu_w = 220.0;
-    let estimated_h: f32 = if has_img { 500.0 } else { 132.0 };
-    let cw = f32::from(canvas_size.width);
-    let ch = f32::from(canvas_size.height);
-    let max_h = (ch - 16.0).max(120.0);
+    let vw = f32::from(viewport_size.width);
+    let vh = f32::from(viewport_size.height);
+
+    // On short windows with enough horizontal space, switch to a compact 2-column menu
+    // so every action stays visible without scrolling.
+    let two_column = has_img && vh < 560.0 && vw >= 440.0;
+    let menu_w = if two_column {
+        420.0_f32.min((vw - 12.0).max(260.0))
+    } else {
+        220.0_f32.min((vw - 12.0).max(140.0))
+    };
+    let estimated_h: f32 = if !has_img {
+        136.0
+    } else if two_column {
+        280.0
+    } else {
+        530.0
+    };
+    let max_h = (vh - 12.0).max(80.0);
     let effective_h = estimated_h.min(max_h);
-    let left = f32::from(pos.x).min((cw - menu_w - 8.0).max(4.0)).max(4.0);
+    let left = f32::from(pos.x).min((vw - menu_w - 6.0).max(4.0)).max(4.0);
     let top = f32::from(pos.y)
-        .min((ch - effective_h - 8.0).max(4.0))
+        .min((vh - effective_h - 6.0).max(4.0))
         .max(4.0);
 
-    div()
-        .id("canvas-context-menu")
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .w(px(menu_w))
-        .max_h(px(max_h))
-        .overflow_y_scroll()
-        .p(px(5.0))
-        .rounded(px(8.0))
-        .bg(theme.panel_bg)
-        .border_1()
-        .border_color(theme.border)
-        .shadow_lg()
+    let col_left = div()
+        .when(two_column, |el| el.flex_1().min_w_0())
+        .when(!two_column, |el| el.flex_shrink_0().w_full())
         .flex()
         .flex_col()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .when(has_img, |el| {
             el.child(
                 ctx_menu_item("ctx-copy-img", s.copy_image, false, theme).on_click(cx.listener(
@@ -2226,8 +2233,15 @@ fn render_context_menu(
                     },
                 )),
             )
-            .child(ctx_menu_sep(theme))
-            .child(
+        });
+
+    let col_right = div()
+        .when(two_column, |el| el.flex_1().min_w_0())
+        .when(!two_column, |el| el.flex_shrink_0().w_full())
+        .flex()
+        .flex_col()
+        .when(has_img, |el| {
+            el.child(
                 ctx_menu_item("ctx-rot-r", s.rotate_right, false, theme).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.close_context_menu(cx);
@@ -2307,5 +2321,47 @@ fn render_context_menu(
                         },
                     )),
                 )
-        })
+        });
+
+    div()
+        .id("ctx-menu-backdrop")
+        .absolute()
+        .inset_0()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.close_context_menu(cx)),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event, window, cx| this.handle_right_mouse_down(event, window, cx)),
+        )
+        .child(
+            div()
+                .id("canvas-context-menu")
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(menu_w))
+                .max_h(px(max_h))
+                .overflow_y_scroll()
+                .p(px(5.0))
+                .rounded(px(8.0))
+                .bg(theme.panel_bg)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_lg()
+                .flex()
+                .when(two_column, |el| el.flex_row().gap(px(6.0)))
+                .when(!two_column, |el| el.flex_col())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .when(has_img, |el| {
+                    el.child(col_left).when(two_column, |el| {
+                        el.child(div().w(px(1.0)).flex_shrink_0().bg(theme.border))
+                    })
+                    .when(!two_column, |el| el.child(ctx_menu_sep(theme)))
+                })
+                .child(col_right),
+        )
 }

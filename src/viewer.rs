@@ -2085,9 +2085,7 @@ impl ImageViewer {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
-        let rx = f32::from(event.position.x) - f32::from(self.last_canvas_origin.x);
-        let ry = f32::from(event.position.y) - f32::from(self.last_canvas_origin.y);
-        self.context_menu_pos = Some(Point::new(px(rx), px(ry)));
+        self.context_menu_pos = Some(event.position);
         cx.notify();
     }
 
