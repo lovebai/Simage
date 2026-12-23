@@ -91,9 +91,20 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
     a.max(1)
 }
 
+/// Maximum long-edge dimension for the viewport display proxy image.
+/// Images larger than this are downscaled for low-RAM initial viewing and lazily
+/// upgraded to full resolution on deep zoom, crop, color-pick, or export.
+pub const DISPLAY_PROXY_MAX_DIM: u32 = 2560;
+
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
+    /// Original logical image dimensions & metadata (always reflects full-resolution source).
     pub info: ImageInfo,
+    /// Actual backing pixel dimensions stored in `render_image`.
+    pub render_width: u32,
+    pub render_height: u32,
+    /// True when `render_image` is a downscaled viewport display proxy.
+    pub is_proxy: bool,
     /// Single-copy BGRA GPU-ready image (no duplicate CPU RGBA buffer kept in RAM).
     pub render_image: Arc<RenderImage>,
 }
@@ -137,10 +148,42 @@ pub fn sample_bgra_pixel(render_image: &RenderImage, x: u32, y: u32) -> Option<[
 
 impl DecodedImage {
     pub fn estimated_bytes(&self) -> usize {
-        (self.info.width as usize)
-            .saturating_mul(self.info.height as usize)
+        (self.render_width as usize)
+            .saturating_mul(self.render_height as usize)
             .saturating_mul(4)
             .saturating_mul(self.info.frame_count.max(1))
+    }
+
+    /// Downscale oversized single-frame images to a viewport-sized display proxy while preserving
+    /// original logical dimensions in `self.info`.
+    pub fn downscale_for_display(self, max_dim: u32) -> Self {
+        if self.info.frame_count > 1
+            || (self.render_width <= max_dim && self.render_height <= max_dim)
+        {
+            return self;
+        }
+        let Some(bgra) = render_image_frame_to_bgra(&self.render_image, 0) else {
+            return self;
+        };
+        let resized =
+            DynamicImage::ImageRgba8(bgra).resize(max_dim, max_dim, FilterType::Triangle);
+        let proxy_bgra = resized.into_rgba8();
+        let rw = proxy_bgra.width();
+        let rh = proxy_bgra.height();
+        let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
+        frames.push(Frame::from_parts(
+            proxy_bgra,
+            0,
+            0,
+            Delay::from_numer_denom_ms(100, 1),
+        ));
+        Self {
+            info: self.info,
+            render_width: rw,
+            render_height: rh,
+            is_proxy: true,
+            render_image: Arc::new(RenderImage::new(frames)),
+        }
     }
 
     pub fn from_single_bgra(bgra: RgbaImage, format_name: String, color_type: String) -> Self {
@@ -162,6 +205,9 @@ impl DecodedImage {
                 color_type,
                 frame_count: 1,
             },
+            render_width: width,
+            render_height: height,
+            is_proxy: false,
             render_image,
         }
     }
@@ -169,6 +215,15 @@ impl DecodedImage {
     pub fn from_single_rgba(mut rgba: RgbaImage, format_name: String, color_type: String) -> Self {
         rgba_to_bgra_in_place(&mut rgba);
         Self::from_single_bgra(rgba, format_name, color_type)
+    }
+
+    /// Logical display dimensions after applying `transform` (always based on original `info`).
+    pub fn logical_size_with_transform(&self, transform: ImageTransform) -> (u32, u32) {
+        if matches!(transform.rotation, 90 | 270) {
+            (self.info.height, self.info.width)
+        } else {
+            (self.info.width, self.info.height)
+        }
     }
 
     /// Extract & transform the first frame as RGBA8 on demand (used only for Save As).
@@ -181,15 +236,15 @@ impl DecodedImage {
     }
 
     /// Build a transformed `RenderImage` directly in BGRA space (zero channel swaps, zero extra clone).
+    /// Returns `(render_image, logical_width, logical_height)`.
     pub fn with_transform(&self, transform: ImageTransform) -> (Arc<RenderImage>, u32, u32) {
+        let (log_w, log_h) = self.logical_size_with_transform(transform);
         if transform.is_identity() {
-            return (self.render_image.clone(), self.info.width, self.info.height);
+            return (self.render_image.clone(), log_w, log_h);
         }
 
         let count = self.render_image.frame_count();
         let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(count);
-        let mut out_w = self.info.width;
-        let mut out_h = self.info.height;
 
         for i in 0..count {
             let Some(bgra) = render_image_frame_to_bgra(&self.render_image, i) else {
@@ -197,17 +252,17 @@ impl DecodedImage {
             };
             let delay = self.render_image.delay(i);
             let bgra_out = transform_image_owned(bgra, transform);
-            out_w = bgra_out.width();
-            out_h = bgra_out.height();
             frames.push(Frame::from_parts(bgra_out, 0, 0, delay));
         }
 
-        (Arc::new(RenderImage::new(frames)), out_w, out_h)
+        (Arc::new(RenderImage::new(frames)), log_w, log_h)
     }
 
     /// Create a new cropped `DecodedImage` directly in BGRA space after applying the current transform.
+    /// `rect` is in logical image coordinates (`logical_size_with_transform(transform)`).
     pub fn cropped(&self, transform: ImageTransform, rect: CropRect) -> Option<Self> {
         let count = self.render_image.frame_count();
+        let (log_w, log_h) = self.logical_size_with_transform(transform);
         let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(count);
         let mut out_w = 0;
         let mut out_h = 0;
@@ -220,10 +275,16 @@ impl DecodedImage {
             } else {
                 transform_image_owned(bgra, transform)
             };
-            let cx = rect.x.min(base.width().saturating_sub(1));
-            let cy = rect.y.min(base.height().saturating_sub(1));
-            let cw = rect.width.min(base.width().saturating_sub(cx)).max(1);
-            let ch = rect.height.min(base.height().saturating_sub(cy)).max(1);
+            let sx = (base.width() as f32) / (log_w.max(1) as f32);
+            let sy = (base.height() as f32) / (log_h.max(1) as f32);
+            let cx = ((rect.x as f32 * sx).round() as u32).min(base.width().saturating_sub(1));
+            let cy = ((rect.y as f32 * sy).round() as u32).min(base.height().saturating_sub(1));
+            let cw = ((rect.width as f32 * sx).round() as u32)
+                .min(base.width().saturating_sub(cx))
+                .max(1);
+            let ch = ((rect.height as f32 * sy).round() as u32)
+                .min(base.height().saturating_sub(cy))
+                .max(1);
             let cropped = image::imageops::crop_imm(&base, cx, cy, cw, ch).to_image();
             out_w = cropped.width();
             out_h = cropped.height();
@@ -238,7 +299,13 @@ impl DecodedImage {
         let mut info = self.info.clone();
         info.width = out_w;
         info.height = out_h;
-        Some(Self { info, render_image })
+        Some(Self {
+            info,
+            render_width: out_w,
+            render_height: out_h,
+            is_proxy: false,
+            render_image,
+        })
     }
 }
 
@@ -362,6 +429,12 @@ fn file_ext_lower(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+
+/// Decode an image file for low-memory viewport display (downscales oversized images to
+/// `DISPLAY_PROXY_MAX_DIM` while preserving original metadata in `info`).
+pub fn decode_image_for_display(path: &Path) -> Result<DecodedImage> {
+    decode_image_file(path).map(|img| img.downscale_for_display(DISPLAY_PROXY_MAX_DIM))
 }
 
 /// Decode an image file (standard raster, animated GIF, SVG/SVGZ, Camera RAW, AVIF, HEIC/HEIF).
@@ -503,6 +576,9 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
                                 },
                                 frame_count,
                             },
+                            render_width: width,
+                            render_height: height,
+                            is_proxy: false,
                             render_image,
                         });
                     }
@@ -1135,6 +1211,24 @@ mod tests {
         let mut rgba = RgbaImage::new(w, h);
         rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
         DecodedImage::from_single_rgba(rgba, "PNG".into(), "Rgba8".into())
+    }
+
+    #[test]
+    fn test_display_proxy_downscale_preserves_metadata() {
+        let img = RgbaImage::from_pixel(4000, 2000, image::Rgba([10, 20, 30, 255]));
+        let decoded = DecodedImage::from_single_rgba(img, "PNG".into(), "RGBA8".into());
+        assert!(!decoded.is_proxy);
+        assert_eq!(decoded.estimated_bytes(), 4000 * 2000 * 4);
+
+        let proxy = decoded.downscale_for_display(1000);
+        assert!(proxy.is_proxy);
+        // Logical metadata preserves original dimensions
+        assert_eq!(proxy.info.width, 4000);
+        assert_eq!(proxy.info.height, 2000);
+        // Backing render buffer is downscaled
+        assert_eq!(proxy.render_width, 1000);
+        assert_eq!(proxy.render_height, 500);
+        assert_eq!(proxy.estimated_bytes(), 1000 * 500 * 4);
     }
 
     #[test]
