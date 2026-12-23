@@ -53,6 +53,16 @@ pub struct CropRect {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BackdropHint {
+    #[default]
+    Auto,
+    /// Transparent SVG with dark foreground (e.g. black icons/diagrams) — needs light backdrop.
+    Light,
+    /// Transparent SVG with bright foreground (e.g. white icons) — needs dark backdrop.
+    Dark,
+}
+
 #[derive(Debug, Clone)]
 pub struct ImageInfo {
     pub width: u32,
@@ -60,6 +70,7 @@ pub struct ImageInfo {
     pub format_name: String,
     pub color_type: String,
     pub frame_count: usize,
+    pub backdrop_hint: BackdropHint,
 }
 
 impl ImageInfo {
@@ -204,6 +215,7 @@ impl DecodedImage {
                 format_name,
                 color_type,
                 frame_count: 1,
+                backdrop_hint: BackdropHint::Auto,
             },
             render_width: width,
             render_height: height,
@@ -605,6 +617,7 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
                                     "RGBA8".to_string()
                                 },
                                 frame_count,
+                                backdrop_hint: BackdropHint::Auto,
                             },
                             render_width: target_w,
                             render_height: target_h,
@@ -647,6 +660,53 @@ fn shared_svg_fontdb() -> Arc<usvg::fontdb::Database> {
             Arc::new(db)
         })
         .clone()
+}
+
+fn compute_svg_backdrop_hint(rgba: &RgbaImage) -> BackdropHint {
+    let total_pixels = (rgba.width() as usize).saturating_mul(rgba.height() as usize);
+    if total_pixels == 0 {
+        return BackdropHint::Auto;
+    }
+    let step = (total_pixels / 16_384).max(1);
+    let raw = rgba.as_raw();
+    let mut sampled = 0usize;
+    let mut transparent = 0usize;
+    let mut fg_count = 0usize;
+    let mut luma_sum = 0.0f64;
+
+    let mut idx = 0usize;
+    while idx < total_pixels {
+        let off = idx * 4;
+        let r = raw[off] as f64;
+        let g = raw[off + 1] as f64;
+        let b = raw[off + 2] as f64;
+        let a = raw[off + 3];
+        sampled += 1;
+        if a < 240 {
+            transparent += 1;
+        }
+        if a >= 32 {
+            fg_count += 1;
+            luma_sum += 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+        idx += step;
+    }
+
+    if sampled == 0 || fg_count == 0 {
+        return BackdropHint::Auto;
+    }
+    let transparent_ratio = (transparent as f64) / (sampled as f64);
+    if transparent_ratio < 0.05 {
+        return BackdropHint::Auto;
+    }
+    let avg_luma = luma_sum / (fg_count as f64);
+    if avg_luma < 128.0 {
+        BackdropHint::Light
+    } else if avg_luma > 180.0 {
+        BackdropHint::Dark
+    } else {
+        BackdropHint::Auto
+    }
 }
 
 /// Rasterize SVG / SVGZ cleanly using `usvg` + `resvg` with a process-wide cached font database.
@@ -696,12 +756,15 @@ fn decode_svg_file(path: &Path, max_dim: u32) -> Result<DecodedImage> {
 
     let rgba = RgbaImage::from_raw(out_w, out_h, raw)
         .ok_or_else(|| anyhow!("Invalid SVG buffer size"))?;
+    let backdrop_hint = compute_svg_backdrop_hint(&rgba);
 
-    Ok(DecodedImage::from_single_rgba(
+    let mut decoded = DecodedImage::from_single_rgba(
         rgba,
         "SVG".to_string(),
         "Vector RGBA8".to_string(),
-    ))
+    );
+    decoded.info.backdrop_hint = backdrop_hint;
+    Ok(decoded)
 }
 
 /// Pure-Rust Camera RAW decoding via `rawloader` with fast half-size Bayer demosaic + sRGB gamma.
@@ -1266,6 +1329,40 @@ mod tests {
         let mut rgba = RgbaImage::new(w, h);
         rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
         DecodedImage::from_single_rgba(rgba, "PNG".into(), "Rgba8".into())
+    }
+
+    #[test]
+    fn test_svg_backdrop_hint() {
+        // Transparent canvas with black foreground icon -> Light backdrop
+        let mut dark_icon = RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        for y in 16..48 {
+            for x in 16..48 {
+                dark_icon.put_pixel(x, y, image::Rgba([15, 15, 15, 255]));
+            }
+        }
+        assert_eq!(
+            super::compute_svg_backdrop_hint(&dark_icon),
+            super::BackdropHint::Light
+        );
+
+        // Transparent canvas with white foreground icon -> Dark backdrop
+        let mut white_icon = RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        for y in 16..48 {
+            for x in 16..48 {
+                white_icon.put_pixel(x, y, image::Rgba([250, 250, 250, 255]));
+            }
+        }
+        assert_eq!(
+            super::compute_svg_backdrop_hint(&white_icon),
+            super::BackdropHint::Dark
+        );
+
+        // Opaque SVG -> Auto
+        let opaque = RgbaImage::from_pixel(64, 64, image::Rgba([20, 20, 20, 255]));
+        assert_eq!(
+            super::compute_svg_backdrop_hint(&opaque),
+            super::BackdropHint::Auto
+        );
     }
 
     #[test]

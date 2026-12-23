@@ -1,4 +1,5 @@
 use crate::i18n::Strings;
+use crate::image_loader::BackdropHint;
 use crate::library::format_file_size;
 use crate::settings::SettingsTab;
 use crate::theme::Theme;
@@ -914,6 +915,22 @@ fn render_canvas_content(
             None
         };
 
+        let backdrop_hint = current.decoded.info.backdrop_hint;
+        let (checker_light, checker_dark, solid_backdrop): (Hsla, Hsla, Option<Hsla>) =
+            match backdrop_hint {
+                BackdropHint::Light => (
+                    gpui::rgb(0xf8fafc).into(),
+                    gpui::rgb(0xe2e8f0).into(),
+                    Some(gpui::rgb(0xf8fafc).into()),
+                ),
+                BackdropHint::Dark => (
+                    gpui::rgb(0x2a2e37).into(),
+                    gpui::rgb(0x1f2229).into(),
+                    Some(gpui::rgb(0x1b1e24).into()),
+                ),
+                BackdropHint::Auto => (theme.checker_light, theme.checker_dark, None),
+            };
+
         return div()
             .size_full()
             .relative()
@@ -927,9 +944,12 @@ fn render_canvas_content(
                     .shadow_lg()
                     .when(viewer.show_checkerboard, |el| {
                         el.child(div().absolute().inset_0().child(render_checkerboard(
-                            theme.checker_light,
-                            theme.checker_dark,
+                            checker_light,
+                            checker_dark,
                         )))
+                    })
+                    .when(!viewer.show_checkerboard, |el| {
+                        el.when_some(solid_backdrop, |el, bg| el.bg(bg))
                     })
                     .child(
                         img(current.render_image.clone())
