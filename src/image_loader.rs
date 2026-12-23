@@ -997,9 +997,18 @@ pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Rende
         crate::win_ext::extract_shell_thumbnail_bgra(path, max_w.max(max_h))
     {
         if let Some(buf) = RgbaImage::from_raw(w, h, bgra_bytes) {
+            // Windows Shell cache often returns oversized bitmaps (e.g. 256x256 or 512x512).
+            // Downscale to the target filmstrip thumbnail bounds to keep GPU atlas & RAM tiny.
+            let final_buf = if w > max_w || h > max_h {
+                DynamicImage::ImageRgba8(buf)
+                    .resize(max_w, max_h, FilterType::Triangle)
+                    .into_rgba8()
+            } else {
+                buf
+            };
             let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
             frames.push(Frame::from_parts(
-                buf,
+                final_buf,
                 0,
                 0,
                 Delay::from_numer_denom_ms(100, 1),
@@ -1068,8 +1077,8 @@ pub struct ImageLruCache {
 impl ImageLruCache {
     pub fn new(capacity: usize, max_bytes: usize) -> Self {
         Self {
-            capacity: capacity.max(2),
-            max_bytes: max_bytes.max(32 * 1024 * 1024),
+            capacity: capacity.max(1),
+            max_bytes: max_bytes.max(16 * 1024 * 1024),
             total_bytes: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
@@ -1108,8 +1117,8 @@ impl ImageLruCache {
             self.order.push_back(path);
         }
 
-        // Evict oldest entries while over capacity or over memory budget (always keep at least 2)
-        while self.entries.len() > 2
+        // Evict oldest entries while over capacity or over memory budget (always keep at least 1)
+        while self.entries.len() > 1
             && (self.entries.len() > self.capacity || self.total_bytes > self.max_bytes)
         {
             if let Some(oldest) = self.order.pop_front() {
@@ -1133,6 +1142,22 @@ impl ImageLruCache {
             self.total_bytes = self.total_bytes.saturating_sub(bytes);
             img
         })
+    }
+
+    /// Evict every cached image except `keep` (used during idle / background memory trimming).
+    pub fn retain_only(&mut self, keep: Option<&Path>) -> Vec<DecodedImage> {
+        let mut evicted = Vec::new();
+        let mut new_order = VecDeque::new();
+        for p in self.order.drain(..) {
+            if keep.is_some_and(|k| k == p.as_path()) {
+                new_order.push_back(p);
+            } else if let Some((img, bytes)) = self.entries.remove(&p) {
+                self.total_bytes = self.total_bytes.saturating_sub(bytes);
+                evicted.push(img);
+            }
+        }
+        self.order = new_order;
+        evicted
     }
 
     #[allow(dead_code)]
