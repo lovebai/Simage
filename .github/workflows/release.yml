@@ -48,6 +48,32 @@ jobs:
         run: |
           cargo build --release
 
+      - name: Build lightweight HEIF codec DLL bundle (libheif + libde265)
+        shell: pwsh
+        run: |
+          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          if ($vcpkgRoot -and (Test-Path "$vcpkgRoot\vcpkg.exe")) {
+            Write-Host "Installing libheif[hevc]:x64-windows via vcpkg..."
+            & "$vcpkgRoot\vcpkg.exe" install "libheif[hevc]:x64-windows" --no-downloads=false
+            if ($LASTEXITCODE -eq 0) {
+              $binDir = "$vcpkgRoot\installed\x64-windows\bin"
+              New-Item -ItemType Directory -Path "codecs" -Force | Out-Null
+              Get-ChildItem -Path $binDir -Filter "*.dll" -File | ForEach-Object {
+                Copy-Item $_.FullName -Destination "codecs\$($_.Name)" -Force
+              }
+              if ((Test-Path "codecs\heif.dll") -and -not (Test-Path "codecs\libheif.dll")) {
+                Copy-Item "codecs\heif.dll" "codecs\libheif.dll" -Force
+              }
+              New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+              Compress-Archive -Path "codecs\*.dll" -DestinationPath "dist\simage-heif-codec-win64.zip" -Force
+              Get-ChildItem -Path "codecs" -File
+            } else {
+              Write-Warning "vcpkg libheif install failed; continuing without bundled HEIF DLLs."
+            }
+          } else {
+            Write-Warning "vcpkg not found; skipping bundled HEIF DLL build."
+          }
+
       - name: Package portable ZIP & Inno Setup installer
         id: pkg
         shell: pwsh

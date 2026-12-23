@@ -154,6 +154,8 @@ pub struct ImageViewer {
     pub current: Option<LoadedDisplay>,
     pub loading_path: Option<PathBuf>,
     pub error_message: Option<String>,
+    pub error_needs_heif_plugin: bool,
+    pub installing_heif_plugin: bool,
     pub load_generation: u64,
 
     // Transform & Viewport
@@ -212,6 +214,7 @@ pub struct ImageViewer {
     pub _prefetch_task: Option<Task<()>>,
     pub _thumb_task: Option<Task<()>>,
     pub _transform_task: Option<Task<()>>,
+    pub _heif_install_task: Option<Task<()>>,
 }
 
 impl ImageViewer {
@@ -251,6 +254,8 @@ impl ImageViewer {
             current: None,
             loading_path: None,
             error_message: None,
+            error_needs_heif_plugin: false,
+            installing_heif_plugin: false,
             load_generation: 0,
             transform: ImageTransform::default(),
             zoom_mode: ZoomMode::FitToWindow,
@@ -285,6 +290,7 @@ impl ImageViewer {
             _prefetch_task: None,
             _thumb_task: None,
             _transform_task: None,
+            _heif_install_task: None,
         };
 
         if initial_frameless {
@@ -748,6 +754,7 @@ impl ImageViewer {
         let generation = self.load_generation;
         self._transform_task = None;
         self.error_message = None;
+        self.error_needs_heif_plugin = false;
         self.transform.reset();
         self.pan_offset = Point::default();
         self.crop_selection = None;
@@ -829,6 +836,7 @@ impl ImageViewer {
                             exif,
                         ));
                         viewer.error_message = None;
+                        viewer.error_needs_heif_plugin = false;
                         viewer.recompute_fit_zoom();
                         if viewer.window_fit_mode || viewer.frameless_mode {
                             viewer.needs_window_fit = true;
@@ -837,6 +845,8 @@ impl ImageViewer {
                         viewer.schedule_visible_thumbnails(cx);
                     }
                     Err(err) => {
+                        viewer.error_needs_heif_plugin = crate::image_loader::is_heif_path(&load_path)
+                            && !crate::heif_codec::plugin_status().is_available();
                         viewer.error_message = Some(format!("{}", err));
                     }
                 }
@@ -992,6 +1002,44 @@ impl ImageViewer {
         if let Some(path) = self.library.select(index) {
             self.load_image(path, Some(window), cx);
         }
+    }
+
+    pub fn install_heif_plugin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.installing_heif_plugin {
+            return;
+        }
+        self.installing_heif_plugin = true;
+        let msg = self.s().heif_installing;
+        self.show_toast(msg, cx);
+        self.sync_settings_window(cx);
+        cx.notify();
+
+        self._heif_install_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::heif_codec::install_heif_plugin() })
+                .await;
+
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                viewer.installing_heif_plugin = false;
+                match res {
+                    Ok(_) => {
+                        viewer.error_needs_heif_plugin = false;
+                        let ok_msg = viewer.s().heif_install_ok;
+                        viewer.show_toast(ok_msg, cx);
+                        viewer.sync_settings_window(cx);
+                        if viewer.library.current_path().is_some() {
+                            viewer.reload_current(window, cx);
+                        }
+                    }
+                    Err(err) => {
+                        viewer.show_toast(format!("{}", err), cx);
+                        viewer.sync_settings_window(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     pub fn reload_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {

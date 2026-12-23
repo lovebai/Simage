@@ -327,7 +327,35 @@ const RAW_EXTENSIONS: &[&str] = &[
     "3fr", "rwl", "mrw", "erf", "kdc", "dcr", "iiq", "mos", "mef", "x3f",
 ];
 
-const WIC_PREFERRED_EXTENSIONS: &[&str] = &["avif", "heic", "heif", "hif", "jxr"];
+const HEIF_EXTENSIONS: &[&str] = &["heic", "heif", "hif"];
+const WIC_ONLY_EXTENSIONS: &[&str] = &["jxr"];
+
+pub fn is_heif_path(path: &Path) -> bool {
+    let ext = file_ext_lower(path);
+    HEIF_EXTENSIONS.contains(&ext.as_str())
+}
+
+/// Pure-Rust AVIF (AV1) decoder via `zenavif` (`rav1d-safe`), zero external dependencies.
+fn decode_avif_builtin(path: &Path) -> Result<DecodedImage> {
+    use zenpixels_convert::PixelBufferConvertTypedExt;
+
+    let data = std::fs::read(path)
+        .with_context(|| format!("Failed to read AVIF file {}", path.display()))?;
+    let decoded = zenavif::decode(&data)
+        .map_err(|e| anyhow!("Built-in AVIF decode failed: {}", e))?;
+    let rgba_buf = decoded.to_rgba8();
+    let width = rgba_buf.width();
+    let height = rgba_buf.height();
+    let raw_bytes = rgba_buf.copy_to_contiguous_bytes();
+    let rgba = RgbaImage::from_raw(width, height, raw_bytes)
+        .ok_or_else(|| anyhow!("Failed to construct RgbaImage from AVIF output"))?;
+
+    Ok(DecodedImage::from_single_rgba(
+        rgba,
+        "AVIF".to_string(),
+        "RGBA8 (Built-in AV1)".to_string(),
+    ))
+}
 
 fn file_ext_lower(path: &Path) -> String {
     path.extension()
@@ -345,18 +373,52 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
         return decode_svg_file(path, 2048);
     }
 
-    // 2. AVIF / HEIC / HEIF / JXR -> Windows WIC native codec, then CLI fallback
-    if WIC_PREFERRED_EXTENSIONS.contains(&ext.as_str()) {
-        if let Ok(decoded) = decode_via_wic(path, &ext.to_ascii_uppercase()) {
+    // 2. AVIF (AV1) -> Pure-Rust built-in decoder first, then Windows WIC, then CLI fallback
+    if ext == "avif" {
+        if let Ok(decoded) = decode_avif_builtin(path) {
             return Ok(decoded);
         }
-        if let Ok(decoded) = decode_via_external_cli(path, &ext.to_ascii_uppercase()) {
+        if let Ok(decoded) = decode_via_wic(path, "AVIF") {
+            return Ok(decoded);
+        }
+        if let Ok(decoded) = decode_via_external_cli(path, "AVIF") {
+            return Ok(decoded);
+        }
+        return Err(anyhow!("Failed to decode .avif image."));
+    }
+
+    // 3. HEIC / HEIF -> Windows WIC (hardware) -> Dynamic libheif DLL (bundled or user plugin) -> CLI fallback
+    if HEIF_EXTENSIONS.contains(&ext.as_str()) {
+        let fmt = ext.to_ascii_uppercase();
+        if let Ok(decoded) = decode_via_wic(path, &fmt) {
+            return Ok(decoded);
+        }
+        if let Ok(rgba) = crate::heif_codec::decode_heif_via_dll(path) {
+            return Ok(DecodedImage::from_single_rgba(
+                rgba,
+                fmt,
+                "RGBA8 (libheif)".to_string(),
+            ));
+        }
+        if let Ok(decoded) = decode_via_external_cli(path, &fmt) {
             return Ok(decoded);
         }
         return Err(anyhow!(
-            "Failed to decode .{} image. On Windows, install the HEIF/AV1 Image Extension from Microsoft Store or ImageMagick/FFmpeg.",
+            "Failed to decode .{} image. Install the lightweight HEIC codec plugin (~2MB) or Windows HEIF/HEVC extension.",
             ext
         ));
+    }
+
+    // 4. JXR -> Windows WIC native codec, then CLI fallback
+    if WIC_ONLY_EXTENSIONS.contains(&ext.as_str()) {
+        let fmt = ext.to_ascii_uppercase();
+        if let Ok(decoded) = decode_via_wic(path, &fmt) {
+            return Ok(decoded);
+        }
+        if let Ok(decoded) = decode_via_external_cli(path, &fmt) {
+            return Ok(decoded);
+        }
+        return Err(anyhow!("Failed to decode .{} image.", ext));
     }
 
     // 3. Camera RAW -> try Windows WIC first (if Raw Image Extension installed), then pure-Rust rawloader, then CLI fallback
@@ -876,7 +938,11 @@ pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Rende
         return Ok(decoded.render_image);
     }
 
-    if WIC_PREFERRED_EXTENSIONS.contains(&ext.as_str()) || RAW_EXTENSIONS.contains(&ext.as_str()) {
+    if ext == "avif"
+        || HEIF_EXTENSIONS.contains(&ext.as_str())
+        || WIC_ONLY_EXTENSIONS.contains(&ext.as_str())
+        || RAW_EXTENSIONS.contains(&ext.as_str())
+    {
         let decoded = decode_image_file(path)?;
         let first_rgba = render_image_frame_to_rgba(&decoded.render_image, 0)
             .ok_or_else(|| anyhow!("Empty image"))?;

@@ -31,6 +31,7 @@ Name: "contextmenu"; Description: "Add 'Open with Simage' to Windows Explorer co
 
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\codecs\*.dll"; DestDir: "{app}\codecs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "register_associations.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "unregister_associations.ps1"; DestDir: "{app}"; Flags: ignoreversion

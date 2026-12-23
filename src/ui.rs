@@ -827,7 +827,44 @@ fn render_canvas_content(
                             .text_xs()
                             .text_color(theme.text_muted)
                             .child(err.clone()),
-                    ),
+                    )
+                    .when(viewer.error_needs_heif_plugin, |el| {
+                        let installing = viewer.installing_heif_plugin;
+                        el.child(
+                            div()
+                                .id("install-heif-plugin-btn")
+                                .mt(px(6.0))
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(6.0))
+                                .bg(if installing {
+                                    theme.surface
+                                } else {
+                                    theme.accent
+                                })
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(if installing {
+                                    theme.text_muted
+                                } else {
+                                    gpui::white()
+                                })
+                                .cursor(if installing {
+                                    CursorStyle::Arrow
+                                } else {
+                                    CursorStyle::PointingHand
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.install_heif_plugin(window, cx);
+                                }))
+                                .child(if installing {
+                                    s.heif_installing
+                                } else {
+                                    s.heif_install_btn
+                                }),
+                        )
+                    }),
             )
             .into_any_element();
     }

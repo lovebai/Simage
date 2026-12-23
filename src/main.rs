@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod heif_codec;
 mod i18n;
 mod icons;
 mod image_loader;

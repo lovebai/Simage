@@ -1,4 +1,5 @@
 use crate::config::DEFAULT_ASSOCIATED_EXTENSIONS;
+use crate::heif_codec::{self, HeifPluginStatus};
 use crate::i18n::{Language, Strings, shortcuts_list, tr};
 use crate::theme::{Theme, ThemeMode};
 use crate::viewer::{GITHUB_REPO_URL, ImageViewer};
@@ -41,6 +42,7 @@ struct ViewerSnapshot {
     zoom_locked: bool,
     slideshow_interval_secs: u64,
     associated_extensions: Vec<String>,
+    installing_heif_plugin: bool,
 }
 
 impl Default for ViewerSnapshot {
@@ -59,6 +61,7 @@ impl Default for ViewerSnapshot {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            installing_heif_plugin: false,
         }
     }
 }
@@ -130,6 +133,7 @@ impl SettingsWindow {
                 zoom_locked: v.zoom_locked,
                 slideshow_interval_secs: v.slideshow_interval_secs,
                 associated_extensions: v.config.associated_extensions.clone(),
+                installing_heif_plugin: v.installing_heif_plugin,
             }
         } else {
             ViewerSnapshot::default()
@@ -254,6 +258,26 @@ impl SettingsWindow {
             let _ = self.viewer.update(cx, |v, cx| {
                 v.set_slideshow_interval(secs, None, cx);
             });
+        }
+        cx.notify();
+    }
+
+    fn install_heif_plugin(&mut self, cx: &mut Context<Self>) {
+        let viewer = self.viewer.clone();
+        let _ = self.main_window.update(cx, |_, main_win, cx| {
+            let _ = viewer.update(cx, |v, cx| {
+                v.install_heif_plugin(main_win, cx);
+            });
+        });
+        cx.notify();
+    }
+
+    fn uninstall_heif_plugin(&mut self, cx: &mut Context<Self>) {
+        let snap = self.snapshot(cx);
+        let s = tr(snap.language);
+        match heif_codec::uninstall_heif_plugin() {
+            Ok(()) => self.show_banner(s.heif_uninstall_ok, cx),
+            Err(e) => self.show_banner(format!("Error: {}", e), cx),
         }
         cx.notify();
     }
@@ -747,6 +771,146 @@ impl SettingsWindow {
                             ),
                     ),
             )
+            // Codecs & Plugins Card (AVIF built-in + HEIC/HEIF dual-mode plugin)
+            .child({
+                let heif_status = heif_codec::plugin_status();
+                let heif_status_label = match &heif_status {
+                    HeifPluginStatus::Bundled(_) => s.settings_codec_heif_bundled,
+                    HeifPluginStatus::Installed(_) => s.settings_codec_heif_installed,
+                    HeifPluginStatus::NotInstalled => s.settings_codec_heif_missing,
+                };
+                let is_installed_user = matches!(heif_status, HeifPluginStatus::Installed(_));
+                let is_missing = matches!(heif_status, HeifPluginStatus::NotInstalled);
+                let installing = snap.installing_heif_plugin;
+
+                setting_card(theme)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .child(s.settings_codecs_section),
+                    )
+                    // AVIF row
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.text)
+                                    .child(s.settings_codec_avif),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.accent_soft)
+                                    .text_xs()
+                                    .text_color(theme.accent)
+                                    .child(s.settings_codec_avif_status),
+                            ),
+                    )
+                    // HEIC / HEIF row
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.text)
+                                    .child(s.settings_codec_heif),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(5.0))
+                                            .bg(if is_missing {
+                                                theme.surface
+                                            } else {
+                                                theme.accent_soft
+                                            })
+                                            .text_xs()
+                                            .text_color(if is_missing {
+                                                theme.text_muted
+                                            } else {
+                                                theme.accent
+                                            })
+                                            .child(heif_status_label),
+                                    )
+                                    .when(is_missing, |el| {
+                                        el.child(
+                                            div()
+                                                .id("settings-heif-install")
+                                                .px(px(10.0))
+                                                .py(px(4.0))
+                                                .rounded(px(5.0))
+                                                .bg(if installing {
+                                                    theme.surface
+                                                } else {
+                                                    theme.accent
+                                                })
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(if installing {
+                                                    theme.text_muted
+                                                } else {
+                                                    gpui::white()
+                                                })
+                                                .cursor(if installing {
+                                                    CursorStyle::Arrow
+                                                } else {
+                                                    CursorStyle::PointingHand
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.install_heif_plugin(cx);
+                                                }))
+                                                .child(if installing {
+                                                    s.heif_installing
+                                                } else {
+                                                    s.settings_codec_install
+                                                }),
+                                        )
+                                    })
+                                    .when(is_installed_user, |el| {
+                                        el.child(
+                                            div()
+                                                .id("settings-heif-uninstall")
+                                                .px(px(9.0))
+                                                .py(px(4.0))
+                                                .rounded(px(5.0))
+                                                .bg(theme.surface)
+                                                .hover(move |st| st.bg(theme.surface_hover))
+                                                .text_xs()
+                                                .text_color(theme.danger)
+                                                .cursor(CursorStyle::PointingHand)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.uninstall_heif_plugin(cx);
+                                                }))
+                                                .child(s.settings_codec_uninstall),
+                                        )
+                                    }),
+                            ),
+                    )
+            })
             .into_any_element()
     }
 
