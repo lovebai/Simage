@@ -417,6 +417,26 @@ impl ImageLibrary {
         }
     }
 
+    /// Return the single next image in the given navigation direction (`dir > 0` for next, `dir < 0` for prev).
+    pub fn adjacent_in_direction(&self, dir: i8) -> Option<PathBuf> {
+        if self.files.len() <= 1 || dir == 0 {
+            return None;
+        }
+        let idx = self.current_index?;
+        let target_idx = if dir > 0 {
+            (idx + 1) % self.files.len()
+        } else if idx == 0 {
+            self.files.len() - 1
+        } else {
+            idx - 1
+        };
+        if target_idx == idx {
+            None
+        } else {
+            self.files.get(target_idx).cloned()
+        }
+    }
+
     /// Move the currently active file to the OS Recycle Bin and advance to the next available file.
     pub fn trash_current(&mut self) -> Result<Option<PathBuf>> {
         let Some(idx) = self.current_index else {
@@ -434,28 +454,6 @@ impl ImageLibrary {
         let next_idx = idx.min(self.files.len() - 1);
         self.current_index = Some(next_idx);
         Ok(self.files.get(next_idx).cloned())
-    }
-
-    /// Paths to prefetch around the current index (next and previous).
-    pub fn adjacent_paths(&self) -> Vec<PathBuf> {
-        let Some(idx) = self.current_index else {
-            return Vec::new();
-        };
-        if self.files.len() <= 1 {
-            return Vec::new();
-        }
-        let mut out = Vec::with_capacity(2);
-        let next_idx = (idx + 1) % self.files.len();
-        out.push(self.files[next_idx].clone());
-        if self.files.len() > 2 {
-            let prev_idx = if idx == 0 {
-                self.files.len() - 1
-            } else {
-                idx - 1
-            };
-            out.push(self.files[prev_idx].clone());
-        }
-        out
     }
 }
 

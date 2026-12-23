@@ -2,8 +2,8 @@ use crate::config::AppConfig;
 use crate::i18n::{Language, Strings, tr};
 use crate::image_loader::{
     CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache,
-    can_overwrite_format, decode_image_file, decode_thumbnail, sample_bgra_pixel,
-    save_rgba_to_path,
+    can_overwrite_format, decode_image_file, decode_image_for_display, decode_thumbnail,
+    sample_bgra_pixel, save_rgba_to_path,
 };
 use crate::library::{
     ExifInfo, FileMetadataInfo, ImageLibrary, SortBy, SortOrder, read_exif_info,
@@ -157,6 +157,8 @@ pub struct ImageViewer {
     pub error_needs_heif_plugin: bool,
     pub installing_heif_plugin: bool,
     pub load_generation: u64,
+    /// Last navigation direction (`1` = next, `-1` = prev, `0` = initial open / direct jump).
+    pub last_nav_dir: i8,
 
     // Transform & Viewport
     pub transform: ImageTransform,
@@ -210,10 +212,13 @@ pub struct ImageViewer {
 
     // Active background tasks
     pub transform_generation: u64,
+    pub fullres_loading_gen: u64,
     pub _load_task: Option<Task<()>>,
     pub _prefetch_task: Option<Task<()>>,
     pub _thumb_task: Option<Task<()>>,
     pub _transform_task: Option<Task<()>>,
+    pub _fullres_task: Option<Task<()>>,
+    pub _idle_trim_task: Option<Task<()>>,
     pub _heif_install_task: Option<Task<()>>,
 }
 
@@ -247,9 +252,9 @@ impl ImageViewer {
             slideshow_interval_secs: config.slideshow_interval_secs.max(1),
             library: ImageLibrary::new(config.sort_by, config.sort_order),
             config,
-            cache: ImageLruCache::new(6, 256 * 1024 * 1024),
+            cache: ImageLruCache::new(3, 64 * 1024 * 1024),
             meta_cache: HashMap::new(),
-            thumbnails: ThumbnailLruCache::new(64),
+            thumbnails: ThumbnailLruCache::new(32),
             pending_thumbs: HashSet::new(),
             current: None,
             loading_path: None,
@@ -257,6 +262,7 @@ impl ImageViewer {
             error_needs_heif_plugin: false,
             installing_heif_plugin: false,
             load_generation: 0,
+            last_nav_dir: 0,
             transform: ImageTransform::default(),
             zoom_mode: ZoomMode::FitToWindow,
             zoom_scale: 1.0,
@@ -286,10 +292,13 @@ impl ImageViewer {
             toast_message: None,
             toast_generation: 0,
             transform_generation: 0,
+            fullres_loading_gen: 0,
             _load_task: None,
             _prefetch_task: None,
             _thumb_task: None,
             _transform_task: None,
+            _fullres_task: None,
+            _idle_trim_task: None,
             _heif_install_task: None,
         };
 
@@ -518,32 +527,57 @@ impl ImageViewer {
             return;
         }
 
-        let rgba_to_save = if crop_only {
+        let is_proxy_unmodified = current.decoded.is_proxy && !current.is_cropped;
+        let transform = self.transform;
+        let crop_rect = if crop_only {
             let Some(rect) = self.crop_selection else {
                 let msg = self.s().toast_crop_empty;
                 self.show_toast(msg, cx);
                 return;
             };
-            let Some(cropped) = current.decoded.cropped(self.transform, rect) else {
+            Some(rect)
+        } else {
+            None
+        };
+
+        let cached_rgba = if is_proxy_unmodified {
+            None
+        } else if let Some(rect) = crop_rect {
+            let Some(cropped) = current.decoded.cropped(transform, rect) else {
                 return;
             };
-            match cropped.transformed_first_rgba(ImageTransform::default()) {
-                Some(rgba) => rgba,
-                None => return,
-            }
+            cropped.transformed_first_rgba(ImageTransform::default())
         } else {
-            match current.decoded.transformed_first_rgba(self.transform) {
-                Some(rgba) => rgba,
-                None => return,
-            }
+            current.decoded.transformed_first_rgba(transform)
         };
+        if !is_proxy_unmodified && cached_rgba.is_none() {
+            return;
+        }
 
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let save_path = target_path.clone();
             let res = cx
                 .background_executor()
-                .spawn(async move { save_rgba_to_path(&rgba_to_save, &save_path) })
+                .spawn(async move {
+                    let rgba_to_save = if let Some(rgba) = cached_rgba {
+                        rgba
+                    } else {
+                        let full = decode_image_file(&save_path)?;
+                        if let Some(rect) = crop_rect {
+                            let cropped = full
+                                .cropped(transform, rect)
+                                .ok_or_else(|| anyhow::anyhow!("Failed to crop full-res image"))?;
+                            cropped
+                                .transformed_first_rgba(ImageTransform::default())
+                                .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                        } else {
+                            full.transformed_first_rgba(transform)
+                                .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                        }
+                    };
+                    save_rgba_to_path(&rgba_to_save, &save_path)
+                })
                 .await;
             let _ = this.update_in(cx, |viewer, window, cx| match res {
                 Ok(()) => {
@@ -595,25 +629,33 @@ impl ImageViewer {
             return;
         };
 
-        let rgba_to_save = if crop_only {
+        let is_proxy_unmodified = current.decoded.is_proxy && !current.is_cropped;
+        let source_path = current.path.clone();
+        let transform = self.transform;
+        let crop_rect = if crop_only {
             let Some(rect) = self.crop_selection else {
                 let msg = self.s().toast_crop_empty;
                 self.show_toast(msg, cx);
                 return;
             };
-            let Some(cropped) = current.decoded.cropped(self.transform, rect) else {
-                return;
-            };
-            let Some(rgba) = cropped.transformed_first_rgba(ImageTransform::default()) else {
-                return;
-            };
-            rgba
+            Some(rect)
         } else {
-            match current.decoded.transformed_first_rgba(self.transform) {
-                Some(rgba) => rgba,
-                None => return,
-            }
+            None
         };
+
+        let cached_rgba = if is_proxy_unmodified {
+            None
+        } else if let Some(rect) = crop_rect {
+            let Some(cropped) = current.decoded.cropped(transform, rect) else {
+                return;
+            };
+            cropped.transformed_first_rgba(ImageTransform::default())
+        } else {
+            current.decoded.transformed_first_rgba(transform)
+        };
+        if !is_proxy_unmodified && cached_rgba.is_none() {
+            return;
+        }
 
         let default_name = current
             .path
@@ -664,7 +706,25 @@ impl ImageViewer {
                 let save_path = dest_path.clone();
                 let res = cx
                     .background_executor()
-                    .spawn(async move { save_rgba_to_path(&rgba_to_save, &save_path) })
+                    .spawn(async move {
+                        let rgba_to_save = if let Some(rgba) = cached_rgba {
+                            rgba
+                        } else {
+                            let full = decode_image_file(&source_path)?;
+                            if let Some(rect) = crop_rect {
+                                let cropped = full
+                                    .cropped(transform, rect)
+                                    .ok_or_else(|| anyhow::anyhow!("Failed to crop full-res image"))?;
+                                cropped
+                                    .transformed_first_rgba(ImageTransform::default())
+                                    .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                            } else {
+                                full.transformed_first_rgba(transform)
+                                    .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                            }
+                        };
+                        save_rgba_to_path(&rgba_to_save, &save_path)
+                    })
                     .await;
                 let _ = this.update(cx, |viewer, cx| match res {
                     Ok(()) => {
@@ -690,17 +750,22 @@ impl ImageViewer {
     pub fn open_path(
         &mut self,
         path: &Path,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let prev_dir = self.library.current_dir.clone();
         if let Some(target) = self.library.open_path(path) {
+            self.last_nav_dir = 0;
             if prev_dir != self.library.current_dir {
                 for old_thumb in self.thumbnails.drain_all() {
-                    cx.drop_image(old_thumb, None);
+                    cx.drop_image(old_thumb, window.as_deref_mut());
+                }
+                for evicted in self.cache.retain_only(Some(&target)) {
+                    cx.drop_image(evicted.render_image, window.as_deref_mut());
                 }
                 self.pending_thumbs.clear();
                 self.meta_cache.clear();
+                win_ext::trim_process_working_set();
             }
             self.persist_config(window.as_deref());
             self.load_image(target, window, cx);
@@ -747,12 +812,13 @@ impl ImageViewer {
     pub fn load_image(
         &mut self,
         path: PathBuf,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
         self._transform_task = None;
+        self._fullres_task = None;
         self.error_message = None;
         self.error_needs_heif_plugin = false;
         self.transform.reset();
@@ -765,7 +831,7 @@ impl ImageViewer {
             self.zoom_mode = ZoomMode::FitToWindow;
         }
 
-        if let Some(window) = window {
+        if let Some(window) = window.as_deref_mut() {
             let title = path
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -782,7 +848,7 @@ impl ImageViewer {
                 .cloned()
                 .unwrap_or_else(|| (FileMetadataInfo::from_path(&path), None));
             if let Some(prev) = self.current.take() {
-                self.drop_loaded_display(prev, None, cx);
+                self.drop_loaded_display(prev, window.as_deref_mut(), cx);
             }
             self.current = Some(self.build_loaded_display(path, decoded, file_meta, exif));
             self.loading_path = None;
@@ -792,6 +858,9 @@ impl ImageViewer {
             }
             self.schedule_prefetch(cx);
             self.schedule_visible_thumbnails(cx);
+            if let Some(win) = window {
+                self.schedule_idle_memory_trim(win, cx);
+            }
             cx.notify();
             return;
         }
@@ -801,98 +870,193 @@ impl ImageViewer {
         let load_path = path.clone();
         cx.notify();
 
-        self._load_task = Some(cx.spawn(async move |this, cx| {
-            let decode_path = load_path.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let decoded = decode_image_file(&decode_path)?;
-                    let meta = FileMetadataInfo::from_path(&decode_path);
-                    let exif = read_exif_info(&decode_path);
-                    Ok::<_, anyhow::Error>((decoded, meta, exif))
-                })
-                .await;
+        let apply_result = move |viewer: &mut ImageViewer,
+                                 mut win: Option<&mut Window>,
+                                 cx: &mut Context<ImageViewer>,
+                                 result: anyhow::Result<(
+            DecodedImage,
+            FileMetadataInfo,
+            Option<ExifInfo>,
+        )>| {
+            if viewer.load_generation != generation {
+                if let Ok((decoded, _, _)) = result {
+                    cx.drop_image(decoded.render_image, win);
+                }
+                return;
+            }
+            viewer.loading_path = None;
+            match result {
+                Ok((decoded, file_meta, exif)) => {
+                    let evicted = viewer.cache.insert(load_path.clone(), decoded.clone());
+                    let had_evictions = !evicted.is_empty();
+                    for item in evicted {
+                        cx.drop_image(item.render_image, win.as_deref_mut());
+                    }
+                    viewer
+                        .meta_cache
+                        .insert(load_path.clone(), (file_meta.clone(), exif.clone()));
+                    if let Some(prev) = viewer.current.take() {
+                        viewer.drop_loaded_display(prev, win.as_deref_mut(), cx);
+                    }
+                    viewer.current = Some(viewer.build_loaded_display(
+                        load_path,
+                        decoded,
+                        file_meta,
+                        exif,
+                    ));
+                    viewer.error_message = None;
+                    viewer.error_needs_heif_plugin = false;
+                    viewer.recompute_fit_zoom();
+                    if viewer.window_fit_mode || viewer.frameless_mode {
+                        viewer.needs_window_fit = true;
+                    }
+                    if had_evictions {
+                        win_ext::trim_process_working_set();
+                    }
+                    viewer.schedule_prefetch(cx);
+                    viewer.schedule_visible_thumbnails(cx);
+                    if let Some(w) = win.as_deref_mut() {
+                        viewer.schedule_idle_memory_trim(w, cx);
+                    }
+                }
+                Err(err) => {
+                    viewer.error_needs_heif_plugin = crate::image_loader::is_heif_path(&load_path)
+                        && !crate::heif_codec::plugin_status().is_available();
+                    viewer.error_message = Some(format!("{}", err));
+                }
+            }
+            cx.notify();
+        };
 
-            let _ = this.update(cx, |viewer, cx| {
-                if viewer.load_generation != generation {
-                    return;
-                }
-                viewer.loading_path = None;
-                match result {
-                    Ok((decoded, file_meta, exif)) => {
-                        for evicted in viewer.cache.insert(load_path.clone(), decoded.clone()) {
-                            cx.drop_image(evicted.render_image, None);
-                        }
-                        viewer
-                            .meta_cache
-                            .insert(load_path.clone(), (file_meta.clone(), exif.clone()));
-                        if let Some(prev) = viewer.current.take() {
-                            viewer.drop_loaded_display(prev, None, cx);
-                        }
-                        viewer.current = Some(viewer.build_loaded_display(
-                            load_path,
-                            decoded,
-                            file_meta,
-                            exif,
-                        ));
-                        viewer.error_message = None;
-                        viewer.error_needs_heif_plugin = false;
-                        viewer.recompute_fit_zoom();
-                        if viewer.window_fit_mode || viewer.frameless_mode {
-                            viewer.needs_window_fit = true;
-                        }
-                        viewer.schedule_prefetch(cx);
-                        viewer.schedule_visible_thumbnails(cx);
-                    }
-                    Err(err) => {
-                        viewer.error_needs_heif_plugin = crate::image_loader::is_heif_path(&load_path)
-                            && !crate::heif_codec::plugin_status().is_available();
-                        viewer.error_message = Some(format!("{}", err));
-                    }
-                }
-                cx.notify();
-            });
-        }));
+        let decode_path = path;
+        if let Some(win) = window {
+            self._load_task = Some(cx.spawn_in(win, async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let decoded = decode_image_for_display(&decode_path)?;
+                        let meta = FileMetadataInfo::from_path(&decode_path);
+                        let exif = read_exif_info(&decode_path);
+                        Ok::<_, anyhow::Error>((decoded, meta, exif))
+                    })
+                    .await;
+                let _ = this.update_in(cx, |viewer, window, cx| {
+                    apply_result(viewer, Some(window), cx, result);
+                });
+            }));
+        } else {
+            self._load_task = Some(cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let decoded = decode_image_for_display(&decode_path)?;
+                        let meta = FileMetadataInfo::from_path(&decode_path);
+                        let exif = read_exif_info(&decode_path);
+                        Ok::<_, anyhow::Error>((decoded, meta, exif))
+                    })
+                    .await;
+                let _ = this.update(cx, |viewer, cx| {
+                    apply_result(viewer, None, cx, result);
+                });
+            }));
+        }
     }
 
     fn schedule_prefetch(&mut self, cx: &mut Context<Self>) {
-        let targets: Vec<PathBuf> = self
-            .library
-            .adjacent_paths()
-            .into_iter()
-            .filter(|p| !self.cache.contains(p))
-            .collect();
-
-        if targets.is_empty() {
+        // Skip prefetch on initial single-image open (saves ~2x RAM for quick one-off viewing).
+        // After the user starts navigating, prefetch only 1 display proxy in the active direction
+        // after a short settle delay.
+        let Some(target) = self.library.adjacent_in_direction(self.last_nav_dir) else {
+            self._prefetch_task = None;
+            return;
+        };
+        if self.cache.contains(&target) {
+            self._prefetch_task = None;
             return;
         }
+        let load_gen = self.load_generation;
 
-        // Prefetch next & previous images in parallel on background threads
         self._prefetch_task = Some(cx.spawn(async move |this, cx| {
-            let tasks: Vec<_> = targets
-                .into_iter()
-                .map(|path| {
-                    let p_clone = path.clone();
-                    let bg = cx.background_executor().spawn(async move {
-                        let decoded = decode_image_file(&p_clone).ok()?;
-                        let meta = FileMetadataInfo::from_path(&p_clone);
-                        let exif = read_exif_info(&p_clone);
-                        Some((p_clone, decoded, meta, exif))
-                    });
-                    bg
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let p_clone = target.clone();
+            let decoded_res = cx
+                .background_executor()
+                .spawn(async move {
+                    let decoded = decode_image_for_display(&p_clone).ok()?;
+                    let meta = FileMetadataInfo::from_path(&p_clone);
+                    let exif = read_exif_info(&p_clone);
+                    Some((p_clone, decoded, meta, exif))
                 })
-                .collect();
+                .await;
 
-            for task in tasks {
-                if let Some((path, decoded, meta, exif)) = task.await {
-                    let _ = this.update(cx, |viewer, cx| {
-                        viewer.meta_cache.insert(path.clone(), (meta, exif));
-                        for evicted in viewer.cache.insert(path, decoded) {
-                            cx.drop_image(evicted.render_image, None);
-                        }
-                    });
+            if let Some((path, decoded, meta, exif)) = decoded_res {
+                let _ = this.update(cx, |viewer, cx| {
+                    if viewer.load_generation != load_gen {
+                        cx.drop_image(decoded.render_image, None);
+                        return;
+                    }
+                    viewer.meta_cache.insert(path.clone(), (meta, exif));
+                    for evicted in viewer.cache.insert(path, decoded) {
+                        cx.drop_image(evicted.render_image, None);
+                    }
+                });
+            }
+        }));
+    }
+
+    pub fn clear_thumbnails(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self._thumb_task = None;
+        self.pending_thumbs.clear();
+        let drained = self.thumbnails.drain_all();
+        if !drained.is_empty() {
+            for old_thumb in drained {
+                cx.drop_image(old_thumb, window.as_deref_mut());
+            }
+            win_ext::trim_process_working_set();
+        }
+    }
+
+    /// Reclaim memory when the viewer is idle: drop all prefetched/non-current cached images,
+    /// clear hidden thumbnails, and trim the Windows process working set.
+    pub fn shrink_memory_for_idle(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self._prefetch_task = None;
+        let keep_path = self.current.as_ref().map(|c| c.path.clone());
+        let evicted = self.cache.retain_only(keep_path.as_deref());
+        let mut released_any = !evicted.is_empty();
+        for item in evicted {
+            cx.drop_image(item.render_image, window.as_deref_mut());
+        }
+        if !self.show_gallery || self.frameless_mode {
+            let drained = self.thumbnails.drain_all();
+            if !drained.is_empty() {
+                released_any = true;
+                for old_thumb in drained {
+                    cx.drop_image(old_thumb, window.as_deref_mut());
                 }
             }
+        }
+        if released_any {
+            win_ext::trim_process_working_set();
+        }
+    }
+
+    pub fn schedule_idle_memory_trim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gen_id = self.load_generation;
+        self._idle_trim_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(25))
+                .await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if viewer.load_generation == gen_id && !viewer.slideshow_active {
+                    viewer.shrink_memory_for_idle(Some(window), cx);
+                }
+            });
         }));
     }
 
@@ -903,16 +1067,21 @@ impl ImageViewer {
         }
         let current_idx = self.library.current_index.unwrap_or(0);
         let total = self.library.len();
-        let window_radius = 14usize;
+        let (start, end) =
+            crate::ui::gallery_visible_range(current_idx, total, crate::ui::GALLERY_VISIBLE_COUNT);
 
-        // Outward spiral order: load thumbnails closest to current image first!
-        let mut indices = Vec::with_capacity(window_radius * 2 + 1);
-        indices.push(current_idx);
-        for d in 1..=window_radius {
-            if current_idx + d < total {
+        // Outward spiral order within the visible 9-item gallery window: closest thumbnails first!
+        let mut indices = Vec::with_capacity(end.saturating_sub(start));
+        if current_idx >= start && current_idx < end {
+            indices.push(current_idx);
+        }
+        let max_dist = (end.saturating_sub(1).saturating_sub(current_idx))
+            .max(current_idx.saturating_sub(start));
+        for d in 1..=max_dist {
+            if current_idx + d < end {
                 indices.push(current_idx + d);
             }
-            if current_idx >= d {
+            if current_idx >= d && current_idx - d >= start {
                 indices.push(current_idx - d);
             }
         }
@@ -976,30 +1145,35 @@ impl ImageViewer {
 
     pub fn next_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.library.next() {
+            self.last_nav_dir = 1;
             self.load_image(path, Some(window), cx);
         }
     }
 
     pub fn prev_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.library.prev() {
+            self.last_nav_dir = -1;
             self.load_image(path, Some(window), cx);
         }
     }
 
     pub fn first_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.library.first() {
+            self.last_nav_dir = 1;
             self.load_image(path, Some(window), cx);
         }
     }
 
     pub fn last_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.library.last() {
+            self.last_nav_dir = -1;
             self.load_image(path, Some(window), cx);
         }
     }
 
     pub fn select_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.library.select(index) {
+            self.last_nav_dir = 0;
             self.load_image(path, Some(window), cx);
         }
     }
@@ -1068,8 +1242,8 @@ impl ImageViewer {
         let Some(current) = &self.current else {
             return;
         };
-        let total_pixels = (current.decoded.info.width as usize)
-            .saturating_mul(current.decoded.info.height as usize)
+        let total_pixels = (current.decoded.render_width as usize)
+            .saturating_mul(current.decoded.render_height as usize)
             .saturating_mul(current.decoded.info.frame_count.max(1));
 
         // Fast path for small single-frame images or identity transform
@@ -1174,6 +1348,7 @@ impl ImageViewer {
             self.color_picker_mode = false;
             self.crop_selection = None;
             self.crop_dragging = false;
+            self.request_full_res_upgrade(cx);
         } else {
             self.crop_selection = None;
             self.crop_dragging = false;
@@ -1229,6 +1404,7 @@ impl ImageViewer {
         if self.color_picker_mode {
             self.crop_mode = false;
             self.crop_selection = None;
+            self.request_full_res_upgrade(cx);
             let msg = self.s().toast_picker_on;
             self.show_toast(msg, cx);
         } else {
@@ -1282,7 +1458,16 @@ impl ImageViewer {
         let current = self.current.as_ref()?;
         let x = (ix.floor() as u32).min(current.display_width.saturating_sub(1));
         let y = (iy.floor() as u32).min(current.display_height.saturating_sub(1));
-        let p = sample_bgra_pixel(&current.render_image, x, y)?;
+        let tex_sz = current.render_image.size(0);
+        let tw = tex_sz.width.0.max(1) as u32;
+        let th = tex_sz.height.0.max(1) as u32;
+        let sx = ((ix / current.display_width.max(1) as f32) * tw as f32)
+            .floor()
+            .clamp(0.0, (tw - 1) as f32) as u32;
+        let sy = ((iy / current.display_height.max(1) as f32) * th as f32)
+            .floor()
+            .clamp(0.0, (th - 1) as f32) as u32;
+        let p = sample_bgra_pixel(&current.render_image, sx, sy)?;
         Some(PickedColor {
             x,
             y,
@@ -1291,6 +1476,88 @@ impl ImageViewer {
             b: p[2],
             a: p[3],
         })
+    }
+
+    /// Lazily upgrade a viewport display proxy to full resolution in the background when needed
+    /// (deep zoom, 100% view, crop, or color picker).
+    pub fn request_full_res_upgrade(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        if !current.decoded.is_proxy || current.is_cropped {
+            return;
+        }
+        if self.fullres_loading_gen == self.load_generation {
+            return;
+        }
+        self.fullres_loading_gen = self.load_generation;
+        let load_gen = self.load_generation;
+        let path = current.path.clone();
+        let transform = self.transform;
+
+        self._fullres_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let full = decode_image_file(&path)?;
+                    let (render_image, w, h) = full.with_transform(transform);
+                    Ok::<_, anyhow::Error>((full, render_image, w, h))
+                })
+                .await;
+
+            if let Ok((full, render_image, w, h)) = res {
+                let _ = this.update(cx, |viewer, cx| {
+                    if viewer.load_generation != load_gen {
+                        cx.drop_image(render_image, None);
+                        cx.drop_image(full.render_image, None);
+                        return;
+                    }
+                    if let Some(current) = &mut viewer.current {
+                        if current.is_cropped {
+                            cx.drop_image(render_image, None);
+                            cx.drop_image(full.render_image, None);
+                            return;
+                        }
+                        let old_render = current.render_image.clone();
+                        let old_base = current.decoded.render_image.clone();
+                        let old_in_cache = viewer.cache.contains(&current.path);
+                        current.decoded = full;
+                        current.render_image = render_image;
+                        current.display_width = w;
+                        current.display_height = h;
+                        if old_render.id != old_base.id {
+                            cx.drop_image(old_render, None);
+                        }
+                        if !old_in_cache {
+                            cx.drop_image(old_base, None);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+    }
+
+    fn maybe_upgrade_full_res_for_zoom(&mut self, cx: &mut Context<Self>) {
+        let needs_upgrade = if let Some(current) = &self.current {
+            if current.decoded.is_proxy && !current.is_cropped {
+                let zoom = self.effective_zoom(self.last_canvas_size);
+                let disp_w = (current.display_width as f32) * zoom;
+                let proxy_w = if matches!(self.transform.rotation, 90 | 270) {
+                    current.decoded.render_height as f32
+                } else {
+                    current.decoded.render_width as f32
+                };
+                zoom >= 0.99 || disp_w > proxy_w * 1.05
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if needs_upgrade {
+            self.request_full_res_upgrade(cx);
+        }
     }
 
     // --- Zoom, Pan & Window Fit (F9) ---
@@ -1343,6 +1610,7 @@ impl ImageViewer {
         self.zoom_mode = ZoomMode::ActualSize;
         self.zoom_scale = 1.0;
         self.pan_offset = Point::default();
+        self.maybe_upgrade_full_res_for_zoom(cx);
         cx.notify();
     }
 
@@ -1354,6 +1622,7 @@ impl ImageViewer {
         let new_scale = (current_scale * factor).clamp(0.05, 16.0);
         self.zoom_mode = ZoomMode::Custom;
         self.zoom_scale = new_scale;
+        self.maybe_upgrade_full_res_for_zoom(cx);
         cx.notify();
     }
 
@@ -1379,6 +1648,7 @@ impl ImageViewer {
         self.zoom_mode = ZoomMode::Custom;
         self.zoom_scale = new_scale;
         self.pan_offset = Point::new(px(new_pan_x), px(new_pan_y));
+        self.maybe_upgrade_full_res_for_zoom(cx);
         cx.notify();
     }
 
@@ -1500,6 +1770,9 @@ impl ImageViewer {
         if enable {
             self.zoom_mode = ZoomMode::FitToWindow;
             self.pan_offset = Point::default();
+            self.clear_thumbnails(Some(window), cx);
+        } else if self.show_gallery {
+            self.schedule_visible_thumbnails(cx);
         }
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
@@ -1639,10 +1912,42 @@ impl ImageViewer {
         let Some(current) = &self.current else {
             return;
         };
+        if current.decoded.is_proxy && !current.is_cropped {
+            let path = current.path.clone();
+            let transform = self.transform;
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let full = decode_image_file(&path)?;
+                        let (render_img, _, _) = full.with_transform(transform);
+                        let sz = render_img.size(0);
+                        let w = sz.width.0.max(0) as u32;
+                        let h = sz.height.0.max(0) as u32;
+                        let bgra = render_img
+                            .as_bytes(0)
+                            .ok_or_else(|| anyhow::anyhow!("Empty image"))?;
+                        win_ext::copy_bgra_to_clipboard(w, h, bgra)
+                    })
+                    .await;
+                let _ = this.update(cx, |viewer, cx| match res {
+                    Ok(()) => {
+                        let msg = viewer.s().toast_copied_image;
+                        viewer.show_toast(msg, cx);
+                    }
+                    Err(err) => viewer.show_toast(format!("Copy failed: {}", err), cx),
+                });
+            })
+            .detach();
+            return;
+        }
+        let sz = current.render_image.size(0);
+        let w = sz.width.0.max(0) as u32;
+        let h = sz.height.0.max(0) as u32;
         let Some(bgra) = current.render_image.as_bytes(0) else {
             return;
         };
-        match win_ext::copy_bgra_to_clipboard(current.display_width, current.display_height, bgra) {
+        match win_ext::copy_bgra_to_clipboard(w, h, bgra) {
             Ok(()) => {
                 let msg = self.s().toast_copied_image;
                 self.show_toast(msg, cx);
@@ -1689,13 +1994,28 @@ impl ImageViewer {
             return;
         }
 
-        let Some(rgba) = current.decoded.transformed_first_rgba(self.transform) else {
-            return;
+        let is_proxy_unmodified = current.decoded.is_proxy && !current.is_cropped;
+        let path = current.path.clone();
+        let transform = self.transform;
+        let cached_rgba = if is_proxy_unmodified {
+            None
+        } else {
+            current.decoded.transformed_first_rgba(transform)
         };
+        if !is_proxy_unmodified && cached_rgba.is_none() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    let rgba = if let Some(r) = cached_rgba {
+                        r
+                    } else {
+                        let full = decode_image_file(&path)?;
+                        full.transformed_first_rgba(transform)
+                            .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                    };
                     let dir = dirs::config_dir()
                         .unwrap_or_else(std::env::temp_dir)
                         .join("Simage");
@@ -1765,9 +2085,7 @@ impl ImageViewer {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
-        let rx = f32::from(event.position.x) - f32::from(self.last_canvas_origin.x);
-        let ry = f32::from(event.position.y) - f32::from(self.last_canvas_origin.y);
-        self.context_menu_pos = Some(Point::new(px(rx), px(ry)));
+        self.context_menu_pos = Some(event.position);
         cx.notify();
     }
 
@@ -1917,6 +2235,8 @@ impl ImageViewer {
         self.show_gallery = !self.show_gallery;
         if self.show_gallery {
             self.schedule_visible_thumbnails(cx);
+        } else {
+            self.clear_thumbnails(None, cx);
         }
         self.persist_config(None);
         self.sync_settings_window(cx);
