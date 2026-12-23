@@ -933,6 +933,7 @@ fn render_canvas_content(
                     })
                     .child(
                         img(current.render_image.clone())
+                            .id(("canvas-main-image", current.render_image.id.0))
                             .w(px(disp_w))
                             .h(px(disp_h))
                             .object_fit(ObjectFit::Fill),
