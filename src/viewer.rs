@@ -268,9 +268,11 @@ pub struct ImageViewer {
     pub show_gallery: bool,
     pub show_info: bool,
     pub settings_window: Option<WindowHandle<SettingsWindow>>,
+    pub settings_opening: bool,
     pub pending_save_confirm: Option<bool>,
     pub pending_delete_confirm: bool,
     pub pending_close_confirm: bool,
+    pub force_closing: bool,
     pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
     pub window_fit_mode: bool,
@@ -289,11 +291,13 @@ pub struct ImageViewer {
 
     // Active background tasks
     pub transform_generation: u64,
+    pub crop_generation: u64,
     pub fullres_loading_gen: u64,
     pub _load_task: Option<Task<()>>,
     pub _prefetch_task: Option<Task<()>>,
     pub _thumb_task: Option<Task<()>>,
     pub _transform_task: Option<Task<()>>,
+    pub _crop_task: Option<Task<()>>,
     pub _fullres_task: Option<Task<()>>,
     pub _idle_trim_task: Option<Task<()>>,
     pub _heif_install_task: Option<Task<()>>,
@@ -358,9 +362,11 @@ impl ImageViewer {
             color_picker_mode: false,
             picked_color: None,
             settings_window: None,
+            settings_opening: false,
             pending_save_confirm: None,
             pending_delete_confirm: false,
             pending_close_confirm: false,
+            force_closing: false,
             context_menu_pos: None,
             frameless_mode: initial_frameless,
             window_fit_mode: initial_frameless,
@@ -371,11 +377,13 @@ impl ImageViewer {
             toast_message: None,
             toast_generation: 0,
             transform_generation: 0,
+            crop_generation: 0,
             fullres_loading_gen: 0,
             _load_task: None,
             _prefetch_task: None,
             _thumb_task: None,
             _transform_task: None,
+            _crop_task: None,
             _fullres_task: None,
             _idle_trim_task: None,
             _heif_install_task: None,
@@ -408,9 +416,11 @@ impl ImageViewer {
             let mut allow_close = true;
             if let Some(entity) = viewer_weak.upgrade() {
                 entity.update(cx, |v, cx| {
-                    if v.has_unsaved_edits() && !v.pending_close_confirm {
-                        v.pending_close_confirm = true;
-                        cx.notify();
+                    if v.has_unsaved_edits() && !v.force_closing {
+                        if !v.pending_close_confirm {
+                            v.pending_close_confirm = true;
+                            cx.notify();
+                        }
                         allow_close = false;
                         return;
                     }
@@ -574,6 +584,7 @@ impl ImageViewer {
         !self.transform.is_identity()
             || self.current.as_ref().is_some_and(|c| c.is_cropped)
             || (self.crop_mode && self.crop_selection.is_some())
+            || self._crop_task.is_some()
     }
 
     pub fn request_save_overwrite(&mut self, crop_only: bool, cx: &mut Context<Self>) {
@@ -633,19 +644,7 @@ impl ImageViewer {
             None
         };
 
-        let cached_rgba = if is_proxy_unmodified {
-            None
-        } else if let Some(rect) = crop_rect {
-            let Some(cropped) = current.decoded.cropped(transform, rect) else {
-                return;
-            };
-            cropped.transformed_first_rgba(ImageTransform::default())
-        } else {
-            current.decoded.transformed_first_rgba(transform)
-        };
-        if !is_proxy_unmodified && cached_rgba.is_none() {
-            return;
-        }
+        let decoded_opt = (!is_proxy_unmodified).then(|| current.decoded.clone());
 
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -653,21 +652,22 @@ impl ImageViewer {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let rgba_to_save = if let Some(rgba) = cached_rgba {
-                        rgba
+                    let source = if let Some(d) = decoded_opt {
+                        d
                     } else {
-                        let full = decode_image_file(&save_path)?;
-                        if let Some(rect) = crop_rect {
-                            let cropped = full
-                                .cropped(transform, rect)
-                                .ok_or_else(|| anyhow::anyhow!("Failed to crop full-res image"))?;
-                            cropped
-                                .transformed_first_rgba(ImageTransform::default())
-                                .ok_or_else(|| anyhow::anyhow!("Empty image"))?
-                        } else {
-                            full.transformed_first_rgba(transform)
-                                .ok_or_else(|| anyhow::anyhow!("Empty image"))?
-                        }
+                        decode_image_file(&save_path)?
+                    };
+                    let rgba_to_save = if let Some(rect) = crop_rect {
+                        let cropped = source
+                            .cropped(transform, rect)
+                            .ok_or_else(|| anyhow::anyhow!("Failed to crop image"))?;
+                        cropped
+                            .transformed_first_rgba(ImageTransform::default())
+                            .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                    } else {
+                        source
+                            .transformed_first_rgba(transform)
+                            .ok_or_else(|| anyhow::anyhow!("Empty image"))?
                     };
                     save_rgba_to_path(&rgba_to_save, &save_path)
                 })
@@ -735,19 +735,7 @@ impl ImageViewer {
             None
         };
 
-        let cached_rgba = if is_proxy_unmodified {
-            None
-        } else if let Some(rect) = crop_rect {
-            let Some(cropped) = current.decoded.cropped(transform, rect) else {
-                return;
-            };
-            cropped.transformed_first_rgba(ImageTransform::default())
-        } else {
-            current.decoded.transformed_first_rgba(transform)
-        };
-        if !is_proxy_unmodified && cached_rgba.is_none() {
-            return;
-        }
+        let decoded_opt = (!is_proxy_unmodified).then(|| current.decoded.clone());
 
         let default_name = current
             .path
@@ -800,21 +788,22 @@ impl ImageViewer {
                 let res = cx
                     .background_executor()
                     .spawn(async move {
-                        let rgba_to_save = if let Some(rgba) = cached_rgba {
-                            rgba
+                        let source = if let Some(d) = decoded_opt {
+                            d
                         } else {
-                            let full = decode_image_file(&source_path)?;
-                            if let Some(rect) = crop_rect {
-                                let cropped = full
-                                    .cropped(transform, rect)
-                                    .ok_or_else(|| anyhow::anyhow!("Failed to crop full-res image"))?;
-                                cropped
-                                    .transformed_first_rgba(ImageTransform::default())
-                                    .ok_or_else(|| anyhow::anyhow!("Empty image"))?
-                            } else {
-                                full.transformed_first_rgba(transform)
-                                    .ok_or_else(|| anyhow::anyhow!("Empty image"))?
-                            }
+                            decode_image_file(&source_path)?
+                        };
+                        let rgba_to_save = if let Some(rect) = crop_rect {
+                            let cropped = source
+                                .cropped(transform, rect)
+                                .ok_or_else(|| anyhow::anyhow!("Failed to crop image"))?;
+                            cropped
+                                .transformed_first_rgba(ImageTransform::default())
+                                .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                        } else {
+                            source
+                                .transformed_first_rgba(transform)
+                                .ok_or_else(|| anyhow::anyhow!("Empty image"))?
                         };
                         save_rgba_to_path(&rgba_to_save, &save_path)
                     })
@@ -863,7 +852,11 @@ impl ImageViewer {
             self.persist_config(window.as_deref());
             self.load_image(target, window, cx);
         } else {
-            let msg = self.s().toast_unsupported;
+            let msg = if path.is_dir() {
+                self.s().toast_empty_folder
+            } else {
+                self.s().toast_unsupported
+            };
             self.show_toast(msg, cx);
         }
     }
@@ -911,6 +904,7 @@ impl ImageViewer {
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
         self._transform_task = None;
+        self._crop_task = None;
         self._fullres_task = None;
         self.error_message = None;
         self.error_needs_heif_plugin = false;
@@ -1272,6 +1266,9 @@ impl ImageViewer {
     }
 
     pub fn select_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.current_index == Some(index) && self.current.is_some() {
+            return;
+        }
         if let Some(path) = self.library.select(index) {
             self.last_nav_dir = 0;
             self.load_image(path, Some(window), cx);
@@ -1487,16 +1484,19 @@ impl ImageViewer {
         // If still displaying a downscaled proxy, decode full resolution before cropping
         // so we never permanently bake proxy resolution into a cropped image.
         if current.decoded.is_proxy && !current.is_cropped {
+            self.crop_generation = self.crop_generation.wrapping_add(1);
+            let crop_gen = self.crop_generation;
+            let load_gen = self.load_generation;
+            let transform_gen = self.transform_generation;
             let path = current.path.clone();
             let meta = current.file_meta.clone();
             let exif = current.exif.clone();
             let transform = self.transform;
-            let load_gen = self.load_generation;
             self.crop_mode = false;
             self.reset_crop_selection();
             cx.notify();
 
-            self._transform_task = Some(cx.spawn(async move |this, cx| {
+            self._crop_task = Some(cx.spawn(async move |this, cx| {
                 let res = cx
                     .background_executor()
                     .spawn(async move {
@@ -1504,29 +1504,38 @@ impl ImageViewer {
                         let cropped = full
                             .cropped(transform, rect)
                             .ok_or_else(|| anyhow::anyhow!("Failed to crop full-res image"))?;
-                        Ok::<_, anyhow::Error>(cropped)
+                        Ok::<_, anyhow::Error>((path, cropped))
                     })
                     .await;
                 let _ = this.update(cx, |viewer, cx| {
-                    if viewer.load_generation != load_gen {
-                        if let Ok(cropped) = res {
-                            cx.drop_image(cropped.render_image, None);
-                        }
-                        return;
+                    if viewer.crop_generation == crop_gen {
+                        viewer._crop_task = None;
                     }
+                    let valid = viewer.load_generation == load_gen
+                        && viewer.crop_generation == crop_gen
+                        && viewer.transform_generation == transform_gen;
                     match res {
-                        Ok(new_decoded) => {
-                            let cur_path = viewer
+                        Ok((cropped_path, new_decoded)) => {
+                            let same_image = viewer
                                 .current
                                 .as_ref()
-                                .map(|c| c.path.clone())
-                                .unwrap_or_default();
+                                .is_some_and(|c| c.path == cropped_path);
+                            if !valid || !same_image {
+                                cx.drop_image(new_decoded.render_image, None);
+                                return;
+                            }
                             if let Some(prev) = viewer.current.take() {
                                 viewer.drop_loaded_display(prev, None, cx);
                             }
                             viewer.transform.reset();
-                            let mut disp =
-                                viewer.build_loaded_display(cur_path, new_decoded, meta, exif);
+                            viewer.crop_mode = false;
+                            viewer.reset_crop_selection();
+                            let mut disp = viewer.build_loaded_display(
+                                cropped_path,
+                                new_decoded,
+                                meta,
+                                exif,
+                            );
                             disp.is_cropped = true;
                             viewer.current = Some(disp);
                             viewer.pan_offset = Point::default();
@@ -1537,7 +1546,9 @@ impl ImageViewer {
                             cx.notify();
                         }
                         Err(e) => {
-                            viewer.show_toast(format!("Crop failed: {}", e), cx);
+                            if valid {
+                                viewer.show_toast(format!("Crop failed: {}", e), cx);
+                            }
                         }
                     }
                 });
@@ -2085,6 +2096,15 @@ impl ImageViewer {
                 if let Some(next_path) = next_opt {
                     self.load_image(next_path, Some(window), cx);
                 } else {
+                    self.load_generation = self.load_generation.wrapping_add(1);
+                    self._load_task = None;
+                    self._transform_task = None;
+                    self._crop_task = None;
+                    self._fullres_task = None;
+                    self.loading_path = None;
+                    self.error_message = None;
+                    self.error_needs_heif_plugin = false;
+                    self.transform.reset();
                     if let Some(prev) = self.current.take() {
                         self.drop_loaded_display(prev, Some(window), cx);
                     }
@@ -2148,21 +2168,31 @@ impl ImageViewer {
             .detach();
             return;
         }
-        let sz = current.render_image.size(0);
-        let w = sz.width.0.max(0) as u32;
-        let h = sz.height.0.max(0) as u32;
-        let Some(bgra) = current.render_image.as_bytes(0) else {
-            return;
-        };
-        match win_ext::copy_bgra_to_clipboard(w, h, bgra) {
-            Ok(()) => {
-                let msg = self.s().toast_copied_image;
-                self.show_toast(msg, cx);
-            }
-            Err(err) => {
-                self.show_toast(format!("Copy failed: {}", err), cx);
-            }
-        }
+        let render_img = current.render_image.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let sz = render_img.size(0);
+                    let w = sz.width.0.max(0) as u32;
+                    let h = sz.height.0.max(0) as u32;
+                    let bgra = render_img
+                        .as_bytes(0)
+                        .ok_or_else(|| anyhow::anyhow!("Empty image"))?;
+                    win_ext::copy_bgra_to_clipboard(w, h, bgra)
+                })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match res {
+                Ok(()) => {
+                    let msg = viewer.s().toast_copied_image;
+                    viewer.show_toast(msg, cx);
+                }
+                Err(err) => {
+                    viewer.show_toast(format!("Copy failed: {}", err), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Print the current image via the native Windows Print Pictures wizard (with Win32 GDI fallback).
@@ -2213,14 +2243,7 @@ impl ImageViewer {
         let is_proxy_unmodified = current.decoded.is_proxy && !current.is_cropped;
         let path = current.path.clone();
         let transform = self.transform;
-        let cached_rgba = if is_proxy_unmodified {
-            None
-        } else {
-            current.decoded.transformed_first_rgba(transform)
-        };
-        if !is_proxy_unmodified && cached_rgba.is_none() {
-            return;
-        }
+        let decoded_opt = (!is_proxy_unmodified).then(|| current.decoded.clone());
 
         let stem = current
             .path
@@ -2246,13 +2269,14 @@ impl ImageViewer {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let rgba = if let Some(rgba) = cached_rgba {
-                        rgba
+                    let source = if let Some(d) = decoded_opt {
+                        d
                     } else {
-                        let full = decode_image_file(&path)?;
-                        full.transformed_first_rgba(transform)
-                            .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                        decode_image_file(&path)?
                     };
+                    let rgba = source
+                        .transformed_first_rgba(transform)
+                        .ok_or_else(|| anyhow::anyhow!("Empty image"))?;
 
                     let print_dir = std::env::temp_dir().join("Simage").join("print");
                     std::fs::create_dir_all(&print_dir)?;
@@ -2322,25 +2346,19 @@ impl ImageViewer {
         let is_proxy_unmodified = current.decoded.is_proxy && !current.is_cropped;
         let path = current.path.clone();
         let transform = self.transform;
-        let cached_rgba = if is_proxy_unmodified {
-            None
-        } else {
-            current.decoded.transformed_first_rgba(transform)
-        };
-        if !is_proxy_unmodified && cached_rgba.is_none() {
-            return;
-        }
+        let decoded_opt = (!is_proxy_unmodified).then(|| current.decoded.clone());
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let rgba = if let Some(r) = cached_rgba {
-                        r
+                    let source = if let Some(d) = decoded_opt {
+                        d
                     } else {
-                        let full = decode_image_file(&path)?;
-                        full.transformed_first_rgba(transform)
-                            .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                        decode_image_file(&path)?
                     };
+                    let rgba = source
+                        .transformed_first_rgba(transform)
+                        .ok_or_else(|| anyhow::anyhow!("Empty image"))?;
                     let dir = dirs::config_dir()
                         .unwrap_or_else(std::env::temp_dir)
                         .join("Simage");
@@ -2444,6 +2462,11 @@ impl ImageViewer {
             self.settings_window = None;
         }
 
+        if self.settings_opening {
+            return;
+        }
+        self.settings_opening = true;
+
         let title = self.s().settings_window_title;
         let is_dark = theme_mode == ThemeMode::Dark;
         let viewer_weak = cx.entity().downgrade();
@@ -2468,11 +2491,13 @@ impl ImageViewer {
         );
 
         cx.spawn(async move |this, cx| {
-            if let Ok(handle) = open_task.await {
-                let _ = this.update(cx, |viewer, _cx| {
+            let res = open_task.await;
+            let _ = this.update(cx, |viewer, _cx| {
+                viewer.settings_opening = false;
+                if let Ok(handle) = res {
                     viewer.settings_window = Some(handle);
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -2518,6 +2543,7 @@ impl ImageViewer {
 
     pub fn confirm_close_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_close_confirm = false;
+        self.force_closing = true;
         self.persist_config(Some(window));
         if let Some(settings_win) = self.settings_window.take() {
             let _ = settings_win.update(cx, |_, win, _| {

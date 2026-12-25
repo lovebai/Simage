@@ -15,6 +15,12 @@ pub const GALLERY_HEIGHT: f32 = 96.0;
 pub const GALLERY_VISIBLE_COUNT: usize = 9;
 pub const STATUSBAR_HEIGHT: f32 = 28.0;
 
+/// Compute how many 74px thumbnails (+8px gap, 24px total horizontal padding) fit in `viewport_width`.
+pub fn gallery_max_visible(viewport_width: f32) -> usize {
+    let avail = (viewport_width - 24.0 + 8.0).max(82.0);
+    ((avail / 82.0).floor() as usize).clamp(1, GALLERY_VISIBLE_COUNT)
+}
+
 /// Compute the `[start, end)` slice of gallery items centered around `current_idx`,
 /// clamped to `[0, total)` so up to `max_count` thumbnails are shown even near list edges.
 pub fn gallery_visible_range(current_idx: usize, total: usize, max_count: usize) -> (usize, usize) {
@@ -121,7 +127,7 @@ pub fn render_viewer(
         // 3. Bottom Thumbnail Gallery
         .when(
             viewer.show_gallery && !viewer.frameless_mode && !viewer.library.is_empty(),
-            |el| el.child(render_gallery(viewer, theme, cx)),
+            |el| el.child(render_gallery(viewer, f32::from(vp.width), theme, cx)),
         )
         // 4. Bottom Status Bar
         .when(!viewer.frameless_mode, |el| {
@@ -1743,12 +1749,14 @@ fn render_info_panel(
 
 fn render_gallery(
     viewer: &mut ImageViewer,
+    viewport_width: f32,
     theme: Theme,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
     let total = viewer.library.len();
     let current_idx = viewer.library.current_index.unwrap_or(0);
-    let (start, end) = gallery_visible_range(current_idx, total, GALLERY_VISIBLE_COUNT);
+    let max_visible = gallery_max_visible(viewport_width);
+    let (start, end) = gallery_visible_range(current_idx, total, max_visible);
 
     let items: Vec<_> = (start..end)
         .map(|idx| {
@@ -2481,4 +2489,24 @@ fn render_context_menu(
                 })
                 .child(col_right),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GALLERY_VISIBLE_COUNT, gallery_max_visible, gallery_visible_range};
+
+    #[test]
+    fn test_gallery_max_visible_adapts_to_width() {
+        assert_eq!(gallery_max_visible(1200.0), GALLERY_VISIBLE_COUNT);
+        assert_eq!(gallery_max_visible(480.0), 5);
+        assert_eq!(gallery_max_visible(200.0), 2);
+        assert_eq!(gallery_max_visible(50.0), 1);
+    }
+
+    #[test]
+    fn test_gallery_visible_range() {
+        assert_eq!(gallery_visible_range(0, 20, 5), (0, 5));
+        assert_eq!(gallery_visible_range(10, 20, 5), (8, 13));
+        assert_eq!(gallery_visible_range(19, 20, 5), (15, 20));
+    }
 }

@@ -380,9 +380,23 @@ fn rgba_ref_to_rgb8(rgba: &RgbaImage) -> image::RgbImage {
     image::RgbImage::from_raw(w, h, rgb).expect("RGB buffer size matches dimensions")
 }
 
+/// Compute proportional ICO target dimensions fitting within 256×256 while preserving aspect ratio.
+pub fn compute_ico_target_size(width: u32, height: u32) -> (u32, u32) {
+    let max_dim = width.max(height);
+    if max_dim <= 256 || width == 0 || height == 0 {
+        return (width.max(1), height.max(1));
+    }
+    let scale = 256.0 / (max_dim as f64);
+    let nw = ((width as f64 * scale).round() as u32).clamp(1, 256);
+    let nh = ((height as f64 * scale).round() as u32).clamp(1, 256);
+    (nw, nh)
+}
+
 /// Atomically save an RGBA image to disk (write to temp file in same directory, then rename),
 /// inferring format from file extension. Uses JPEG quality 92 to avoid visible degradation.
 pub fn save_rgba_to_path(rgba: &RgbaImage, path: &Path) -> Result<()> {
+    use std::io::Write as _;
+
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -411,13 +425,15 @@ pub fn save_rgba_to_path(rgba: &RgbaImage, path: &Path) -> Result<()> {
                 let rgb = rgba_ref_to_rgb8(rgba);
                 let file = File::create(&tmp_path)?;
                 let mut writer = std::io::BufWriter::new(file);
-                let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 92);
+                let mut encoder =
+                    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 92);
                 encoder.encode(
                     rgb.as_raw(),
                     rgb.width(),
                     rgb.height(),
                     image::ExtendedColorType::Rgb8,
                 )?;
+                writer.flush()?;
             }
             "bmp" => {
                 let rgb = rgba_ref_to_rgb8(rgba);
@@ -431,12 +447,8 @@ pub fn save_rgba_to_path(rgba: &RgbaImage, path: &Path) -> Result<()> {
             }
             "ico" => {
                 if rgba.width() > 256 || rgba.height() > 256 {
-                    let resized = image::imageops::resize(
-                        rgba,
-                        rgba.width().min(256),
-                        rgba.height().min(256),
-                        FilterType::Lanczos3,
-                    );
+                    let (nw, nh) = compute_ico_target_size(rgba.width(), rgba.height());
+                    let resized = image::imageops::resize(rgba, nw, nh, FilterType::Lanczos3);
                     resized.save_with_format(&tmp_path, ImageFormat::Ico)?;
                 } else {
                     rgba.save_with_format(&tmp_path, ImageFormat::Ico)?;
@@ -1730,6 +1742,38 @@ mod tests {
             super::ensure_save_extension(PathBuf::from("photo.jpg")),
             PathBuf::from("photo.jpg")
         );
+    }
+
+    #[test]
+    fn test_compute_ico_target_size_preserves_aspect_ratio() {
+        assert_eq!(super::compute_ico_target_size(1000, 500), (256, 128));
+        assert_eq!(super::compute_ico_target_size(512, 128), (256, 64));
+        assert_eq!(super::compute_ico_target_size(128, 512), (64, 256));
+        assert_eq!(super::compute_ico_target_size(64, 32), (64, 32));
+    }
+
+    #[test]
+    fn test_save_rgba_to_path_atomic_jpeg_and_ico() {
+        let img = RgbaImage::from_pixel(400, 200, image::Rgba([200, 100, 50, 255]));
+        let jpg_path = std::env::temp_dir().join(format!(
+            "simage_test_atomic_{}.jpg",
+            std::process::id()
+        ));
+        save_rgba_to_path(&img, &jpg_path).expect("save jpeg");
+        // Overwrite existing file atomically
+        save_rgba_to_path(&img, &jpg_path).expect("overwrite jpeg");
+        let decoded_jpg = decode_image_file(&jpg_path).expect("decode saved jpeg");
+        let _ = std::fs::remove_file(&jpg_path);
+        assert_eq!((decoded_jpg.info.width, decoded_jpg.info.height), (400, 200));
+
+        let ico_path = std::env::temp_dir().join(format!(
+            "simage_test_aspect_{}.ico",
+            std::process::id()
+        ));
+        save_rgba_to_path(&img, &ico_path).expect("save ico");
+        let decoded_ico = decode_image_file(&ico_path).expect("decode saved ico");
+        let _ = std::fs::remove_file(&ico_path);
+        assert_eq!((decoded_ico.info.width, decoded_ico.info.height), (256, 128));
     }
 
     #[test]

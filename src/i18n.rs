@@ -236,6 +236,7 @@ pub struct Strings {
 
     // Toasts
     pub toast_unsupported: &'static str,
+    pub toast_empty_folder: &'static str,
     pub toast_reloaded: &'static str,
     pub toast_flip_h: &'static str,
     pub toast_flip_v: &'static str,
@@ -449,7 +450,8 @@ pub fn tr(lang: Language) -> Strings {
             register_win_menu: "注册 Windows 右键菜单与文件关联",
             unregister_win_menu: "移除 Windows 右键菜单与文件关联",
 
-            toast_unsupported: "不支持的文件格式或目录为空",
+            toast_unsupported: "不支持的文件格式或无法读取",
+            toast_empty_folder: "该文件夹中没有受支持的图片",
             toast_reloaded: "已重新加载图片",
             toast_flip_h: "已水平翻转",
             toast_flip_v: "已垂直翻转",
@@ -660,7 +662,8 @@ pub fn tr(lang: Language) -> Strings {
             register_win_menu: "Register Windows Context Menu & Associations",
             unregister_win_menu: "Remove Windows Context Menu & Associations",
 
-            toast_unsupported: "Unsupported file or empty folder",
+            toast_unsupported: "Unsupported file format",
+            toast_empty_folder: "No supported images found in this folder",
             toast_reloaded: "Reloaded image",
             toast_flip_h: "Flipped horizontally",
             toast_flip_v: "Flipped vertically",
