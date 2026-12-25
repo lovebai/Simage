@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Simage — 极速、低占用的 Windows 原生 GPU 看图工具</title>
-  <meta name="description" content="Simage 是一款基于 Rust 与 GPUI 0.3 构建的现代 Windows GPU 加速看图软件。支持 40+ 图像与相机 RAW 格式、极低内存占用、无边框沉浸模式、交互式裁剪与实时取色，原生支持 Windows x64 与 ARM64。" />
+  <meta name="description" content="Simage 是一款基于 Rust 与 GPUI 0.3 构建的现代 Windows GPU 加速看图软件。支持 40+ 图像、动态 GIF / WebP 与相机 RAW 格式，具备极低内存占用、无边框沉浸模式、可拖动裁剪、实时取色与原生图片打印，原生支持 Windows x64 与 ARM64。" />
   <meta property="og:title" content="Simage — Fast, Low-Memory GPU Image Viewer for Windows" />
-  <meta property="og:description" content="Built with Rust & GPUI 0.3. Supports PNG, WebP, GIF, SVG, AVIF, HEIC, and Camera RAW with ultra-low memory footprint on Windows x64 & ARM64." />
+  <meta property="og:description" content="Built with Rust & GPUI 0.3. Supports PNG, animated GIF & WebP, SVG, AVIF, HEIC, Camera RAW, and native printing with ultra-low memory footprint on Windows x64 & ARM64." />
   <meta property="og:image" content="assets/screenshot-main.png" />
   <link rel="icon" type="image/svg+xml" href="assets/simage.svg" />
   <link rel="alternate icon" type="image/png" href="assets/simage.png" />
@@ -68,7 +68,7 @@
         </h1>
 
         <p class="hero-subtitle" data-i18n="hero.subtitle">
-          基于 Rust 与 GPUI 0.3 打造，兼具秒开响应与极低内存占用。开箱支持 AVIF、HEIC、SVG、动态 GIF 与主流相机 RAW，提供无边框沉浸看图、可拖动裁剪与实时取色体验。
+          基于 Rust 与 GPUI 0.3 打造，兼具秒开响应与极低内存占用。开箱支持 AVIF、HEIC、SVG、动态 GIF / WebP 与主流相机 RAW，提供无边框沉浸看图、可拖动裁剪、实时取色与原生图片打印体验。
         </p>
 
         <div class="hero-cta">
@@ -146,8 +146,8 @@
 
           <article class="card">
             <div class="card-icon purple">🎞️</div>
-            <h3 data-i18n="feat.formats.title">次世代格式与相机 RAW</h3>
-            <p data-i18n="feat.formats.desc">内置纯 Rust AVIF 解码器与双模式轻量 HEIC/HEIF 插件，无需安装 ImageMagick 或 FFmpeg；支持动态 GIF、SVG 智能背景及主流相机 RAW。</p>
+            <h3 data-i18n="feat.formats.title">次世代格式、双动图与相机 RAW</h3>
+            <p data-i18n="feat.formats.desc">内置纯 Rust AVIF 解码器与双模式轻量 HEIC/HEIF 插件，无需安装 ImageMagick 或 FFmpeg；流畅播放动态 GIF 与动态 WebP，支持 SVG 智能背景及主流相机 RAW。</p>
           </article>
 
           <article class="card">
@@ -158,8 +158,8 @@
 
           <article class="card">
             <div class="card-icon emerald">✂️</div>
-            <h3 data-i18n="feat.crop.title">交互式裁剪与安全保存</h3>
-            <p data-i18n="feat.crop.desc">支持自由与 1:1 / 4:3 / 16:9 / 3:2 比例裁剪，框选后可直接拖动裁剪区微调位置；支持带确认提示的覆盖保存原图 (Ctrl+S) 及多格式另存为。</p>
+            <h3 data-i18n="feat.crop.title">交互式裁剪与原子安全保存</h3>
+            <p data-i18n="feat.crop.desc">支持自由与 1:1 / 4:3 / 16:9 / 3:2 比例全分辨率裁剪，框选后可直接拖动裁剪区微调；覆盖保存原图 (Ctrl+S) 采用原子写入与二次确认，并支持多格式另存为。</p>
           </article>
 
           <article class="card">
@@ -170,8 +170,8 @@
 
           <article class="card">
             <div class="card-icon rose">🪟</div>
-            <h3 data-i18n="feat.win.title">深度 Windows 原生集成</h3>
-            <p data-i18n="feat.win.desc">独立设置窗口支持中英双语与深浅 DWM 标题栏同步；无需管理员权限即可独立注册右键菜单与文件关联，兼容 Windows Shell 缩略图缓存。</p>
+            <h3 data-i18n="feat.win.title">深度 Windows 原生集成与打印</h3>
+            <p data-i18n="feat.win.desc">支持 Ctrl+P 调起独立隔离的 Windows 原生照片打印向导；独立设置窗口支持双语与 DWM 深浅标题栏同步，免管理员权限注册右键菜单与文件关联。</p>
           </article>
         </div>
       </div>
@@ -190,8 +190,10 @@
           <div class="format-group">
             <h3 data-i18n="formats.standard">常规与动图格式</h3>
             <div class="tag-list">
-              <span class="tag">PNG</span><span class="tag">JPEG / JPG</span><span class="tag">Animated GIF</span>
-              <span class="tag">WebP</span><span class="tag">BMP</span><span class="tag">ICO</span>
+              <span class="tag">PNG</span><span class="tag">JPEG / JPG</span>
+              <span class="tag tag-accent">Animated GIF</span>
+              <span class="tag tag-accent">Animated WebP</span>
+              <span class="tag">BMP</span><span class="tag">ICO</span>
               <span class="tag">TIFF</span><span class="tag">TGA</span><span class="tag">QOI</span>
               <span class="tag">PNM</span><span class="tag">HDR</span><span class="tag">EXR</span>
               <span class="tag">Farbfeld</span>
@@ -266,7 +268,7 @@
               <li><span data-i18n="sc.save">保存覆盖原图 / 另存为</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></span></li>
               <li><span data-i18n="sc.rotate">旋转 / 水平垂直翻转</span><span class="keys"><kbd>R</kbd> / <kbd>H</kbd> / <kbd>V</kbd></span></li>
               <li><span data-i18n="sc.picker">实时取色器 / EXIF 面板</span><span class="keys"><kbd>K</kbd> / <kbd>I</kbd></span></li>
-              <li><span data-i18n="sc.settings">独立设置窗口</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>,</kbd></span></li>
+              <li><span data-i18n="sc.print">打印当前图片 / 设置窗口</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd></span></li>
             </ul>
           </div>
         </div>

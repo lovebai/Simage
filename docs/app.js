@@ -13,7 +13,7 @@
       "hero.badge": "最新版本{tagSpace} · 原生支持 Windows x64 & ARM64",
       "hero.title": '极速、轻盈的<br /><span class="gradient-text">Windows 原生 GPU 看图工具</span>',
       "hero.subtitle":
-        "基于 Rust 与 GPUI 0.3 打造，兼具秒开响应与极低内存占用。开箱支持 AVIF、HEIC、SVG、动态 GIF 与主流相机 RAW，提供无边框沉浸看图、可拖动裁剪与实时取色体验。",
+        "基于 Rust 与 GPUI 0.3 打造，兼具秒开响应与极低内存占用。开箱支持 AVIF、HEIC、SVG、动态 GIF / WebP 与主流相机 RAW，提供无边框沉浸看图、可拖动裁剪、实时取色与原生图片打印体验。",
       "hero.downloadX64": "下载 Windows 安装包 (x64)",
       "hero.downloadArm64": "ARM64 原生版 / 便携版",
       "hero.copy": "复制",
@@ -30,21 +30,21 @@
       "feat.perf.title": "低内存与秒级切换",
       "feat.perf.desc":
         "采用 2560px 视口代理图与按需无损原图升级，搭配定向预取、mimalloc 与 25 秒空闲自动内存回收，大幅降低长时间看图内存占用。",
-      "feat.formats.title": "次世代格式与相机 RAW",
+      "feat.formats.title": "次世代格式、双动图与相机 RAW",
       "feat.formats.desc":
-        "内置纯 Rust AVIF 解码器与双模式轻量 HEIC/HEIF 插件，无需安装 ImageMagick 或 FFmpeg；支持动态 GIF、SVG 智能背景及主流相机 RAW。",
+        "内置纯 Rust AVIF 解码器与双模式轻量 HEIC/HEIF 插件，无需安装 ImageMagick 或 FFmpeg；流畅播放动态 GIF 与动态 WebP，支持 SVG 智能背景及主流相机 RAW。",
       "feat.frameless.title": "无边框沉浸与窗口自适应",
       "feat.frameless.desc":
         "按 F11 一键进入持久化无边框模式，直接拖拽画面移动窗口；按 F9 自动按图片比例调整窗口尺寸，支持置顶与一键设为壁纸。",
-      "feat.crop.title": "交互式裁剪与安全保存",
+      "feat.crop.title": "交互式裁剪与原子安全保存",
       "feat.crop.desc":
-        "支持自由与 1:1 / 4:3 / 16:9 / 3:2 比例裁剪，框选后可直接拖动裁剪区微调位置；支持带确认提示的覆盖保存原图 (Ctrl+S) 及多格式另存为。",
+        "支持自由与 1:1 / 4:3 / 16:9 / 3:2 比例全分辨率裁剪，框选后可直接拖动裁剪区微调；覆盖保存原图 (Ctrl+S) 采用原子写入与二次确认，并支持多格式另存为。",
       "feat.tools.title": "实时取色器与 EXIF 面板",
       "feat.tools.desc":
         "按 K 悬停实时取色并单击复制 HEX / RGB / HSL；按 I 展开侧边栏查看相机型号、镜头、光圈、快门、ISO 等完整拍摄参数。",
-      "feat.win.title": "深度 Windows 原生集成",
+      "feat.win.title": "深度 Windows 原生集成与打印",
       "feat.win.desc":
-        "独立设置窗口支持中英双语与深浅 DWM 标题栏同步；无需管理员权限即可独立注册右键菜单与文件关联，兼容 Windows Shell 缩略图缓存。",
+        "支持 Ctrl+P 调起独立隔离的 Windows 原生照片打印向导；独立设置窗口支持双语与 DWM 深浅标题栏同步，免管理员权限注册右键菜单与文件关联。",
       "formats.eyebrow": "格式兼容",
       "formats.title": "一张图，通通打开",
       "formats.desc": "从日常截图、网页动图到手机 HEIC 照片与单反 RAW 底片，全部开箱即用。",
@@ -74,7 +74,7 @@
       "sc.save": "保存覆盖原图 / 另存为",
       "sc.rotate": "旋转 / 水平垂直翻转",
       "sc.picker": "实时取色器 / EXIF 面板",
-      "sc.settings": "独立设置窗口",
+      "sc.print": "打印当前图片 / 设置窗口",
       "dl.eyebrow": "立即体验",
       "dl.title": "下载 Simage{tagSpace}",
       "dl.desc": "免费开源，支持 Windows 10 / 11（64位 x64 与原生 ARM64）{publishedMeta}。",
@@ -97,7 +97,7 @@
       "hero.badge": "Latest{tagSpace} · Native Windows x64 & ARM64",
       "hero.title": 'Fast, Lightweight<br /><span class="gradient-text">GPU Image Viewer for Windows</span>',
       "hero.subtitle":
-        "Built with Rust & GPUI 0.3 for instant startup and ultra-low memory usage. Open AVIF, HEIC, SVG, animated GIF, and Camera RAW out of the box with frameless mode, draggable crop, and live color picking.",
+        "Built with Rust & GPUI 0.3 for instant startup and ultra-low memory usage. Open AVIF, HEIC, SVG, animated GIF & WebP, and Camera RAW out of the box with frameless mode, draggable crop, live color picking, and native printing.",
       "hero.downloadX64": "Download Installer (x64)",
       "hero.downloadArm64": "ARM64 Native / Portable",
       "hero.copy": "Copy",
@@ -114,21 +114,21 @@
       "feat.perf.title": "Ultra-Low Memory & Instant Switching",
       "feat.perf.desc":
         "2560px viewport display proxy with lazy full-res upgrade, directional prefetch, mimalloc, and 25s idle working-set trimming keep RAM usage minimal.",
-      "feat.formats.title": "Next-Gen Formats & Camera RAW",
+      "feat.formats.title": "Next-Gen, Animations & Camera RAW",
       "feat.formats.desc":
-        "Built-in pure-Rust AVIF decoder and dual-mode lightweight HEIC/HEIF plugin without ImageMagick or FFmpeg, plus animated GIF, smart SVG backdrop, and Camera RAW.",
+        "Built-in pure-Rust AVIF decoder and dual-mode lightweight HEIC/HEIF plugin without ImageMagick or FFmpeg, plus smooth animated GIF & WebP playback, smart SVG backdrop, and Camera RAW.",
       "feat.frameless.title": "Frameless Immersion & Window Fit",
       "feat.frameless.desc":
         "Press F11 for persistent frameless viewing and drag the image directly to move; press F9 to auto-fit the window aspect ratio, pin on top, or set as wallpaper.",
-      "feat.crop.title": "Interactive Crop & Safe Overwrite",
+      "feat.crop.title": "Interactive Crop & Atomic Safe Save",
       "feat.crop.desc":
-        "Free or preset aspect ratios (1:1, 4:3, 16:9, 3:2) with draggable existing selection; save directly over the original (Ctrl+S) with confirmation or Save As.",
+        "Full-resolution cropping with free or preset aspect ratios (1:1, 4:3, 16:9, 3:2) and draggable selection; save over the original (Ctrl+S) atomically with confirmation or Save As.",
       "feat.tools.title": "Live Color Picker & EXIF Panel",
       "feat.tools.desc":
         "Hover with K to inspect HEX, RGB, and HSL and click to copy; press I to view camera model, lens, aperture, shutter speed, ISO, and capture date.",
-      "feat.win.title": "Deep Windows Integration",
+      "feat.win.title": "Deep Windows Integration & Printing",
       "feat.win.desc":
-        "Standalone settings window with bilingual UI and synced DWM dark/light titlebars. Register Explorer context menu & file associations per-user without Admin rights.",
+        "Press Ctrl+P to launch the isolated native Windows photo print wizard; standalone settings window with bilingual UI, synced DWM titlebars, and per-user Explorer integration without Admin rights.",
       "formats.eyebrow": "Formats",
       "formats.title": "Open virtually any image",
       "formats.desc": "From everyday screenshots and web animations to iPhone HEIC photos and DSLR RAW files.",
@@ -158,7 +158,7 @@
       "sc.save": "Save original / Save As",
       "sc.rotate": "Rotate / Flip H & V",
       "sc.picker": "Color picker / EXIF panel",
-      "sc.settings": "Standalone Settings",
+      "sc.print": "Print image / Settings window",
       "dl.eyebrow": "Get Started",
       "dl.title": "Download Simage{tagSpace}",
       "dl.desc": "Free and open-source for Windows 10 / 11 (x64 & native ARM64){publishedMeta}.",
