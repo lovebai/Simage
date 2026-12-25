@@ -2002,6 +2002,124 @@ impl ImageViewer {
         }
     }
 
+    /// Print the current image via the native Windows Print Pictures wizard (with Win32 GDI fallback).
+    /// Supports all formats (WebP, AVIF, HEIC, SVG, RAW) and active transforms/crops by
+    /// exporting a clean temporary PNG when needed.
+    pub fn print_current_image(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = &self.current else {
+            return;
+        };
+
+        let ext = current
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let doc_name = current.file_meta.file_name.clone();
+        let can_use_original = !current.is_cropped
+            && self.transform.is_identity()
+            && matches!(
+                ext.as_str(),
+                "jpg" | "jpeg" | "png" | "bmp" | "tif" | "tiff" | "gif"
+            );
+
+        if can_use_original {
+            let path = current.path.clone();
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { win_ext::print_image_file(&path, &doc_name, None) })
+                    .await;
+                let _ = this.update(cx, |viewer, cx| match res {
+                    Ok(true) => {
+                        let msg = viewer.s().toast_print_opened;
+                        viewer.show_toast(msg, cx);
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        let prefix = viewer.s().toast_print_failed;
+                        viewer.show_toast(format!("{}: {}", prefix, e), cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
+        let is_proxy_unmodified = current.decoded.is_proxy && !current.is_cropped;
+        let path = current.path.clone();
+        let transform = self.transform;
+        let cached_rgba = if is_proxy_unmodified {
+            None
+        } else {
+            current.decoded.transformed_first_rgba(transform)
+        };
+        if !is_proxy_unmodified && cached_rgba.is_none() {
+            return;
+        }
+
+        let stem = current
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let safe_stem = if stem.trim().is_empty() {
+            "image".to_string()
+        } else {
+            stem
+        };
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let rgba = if let Some(rgba) = cached_rgba {
+                        rgba
+                    } else {
+                        let full = decode_image_file(&path)?;
+                        full.transformed_first_rgba(transform)
+                            .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                    };
+
+                    let print_dir = std::env::temp_dir().join("Simage").join("print");
+                    std::fs::create_dir_all(&print_dir)?;
+                    if let Ok(entries) = std::fs::read_dir(&print_dir) {
+                        for entry in entries.flatten() {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                    let temp_png = print_dir.join(format!("{}.png", safe_stem));
+                    save_rgba_to_path(&rgba, &temp_png)?;
+
+                    let fallback = (rgba.width(), rgba.height(), rgba.into_raw());
+                    win_ext::print_image_file(&temp_png, &doc_name, Some(fallback))
+                })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match res {
+                Ok(true) => {
+                    let msg = viewer.s().toast_print_opened;
+                    viewer.show_toast(msg, cx);
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    let prefix = viewer.s().toast_print_failed;
+                    viewer.show_toast(format!("{}: {}", prefix, e), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Set the current image as Windows desktop wallpaper.
     /// Supports all formats (WebP, AVIF, HEIC, SVG, RAW) and active transforms/crops by
     /// exporting to `%APPDATA%\Simage\wallpaper.png` when needed.
@@ -2358,6 +2476,7 @@ impl ImageViewer {
             (true, true, false, "s") => {
                 self.save_as_dialog(self.crop_mode && self.crop_selection.is_some(), window, cx)
             }
+            (true, false, false, "p") => self.print_current_image(cx),
             (true, true, false, "t") => self.toggle_always_on_top(window, cx),
             (true, true, false, "w") => self.set_current_as_wallpaper(cx),
             (true, false, false, "r") => self.rotate_right(cx),

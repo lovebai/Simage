@@ -339,6 +339,10 @@ fn render_toolbar(
                         )
                     })),
                 )
+                .child(
+                    icon_btn("btn-print", "icons/print.svg", s.print, false, false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.print_current_image(cx))),
+                )
                 .child(toolbar_divider(theme))
                 .child(
                     icon_btn("btn-prev", "icons/prev.svg", s.prev, false, false, theme).on_click(
@@ -2212,6 +2216,14 @@ fn render_context_menu(
                     |this, _, window, cx| {
                         this.close_context_menu(cx);
                         this.save_as_dialog(false, window, cx);
+                    },
+                )),
+            )
+            .child(
+                ctx_menu_item("ctx-print", s.print, false, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.print_current_image(cx);
                     },
                 )),
             )

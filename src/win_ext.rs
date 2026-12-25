@@ -41,6 +41,25 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     false
 }
 
+/// Compute an aspect-ratio-preserving centered destination rectangle `(x, y, w, h)`
+/// to fit an image `(img_w, img_h)` inside a printable page `(page_w, page_h)`.
+pub fn compute_print_fit_rect(
+    img_w: u32,
+    img_h: u32,
+    page_w: i32,
+    page_h: i32,
+) -> (i32, i32, i32, i32) {
+    if img_w == 0 || img_h == 0 || page_w <= 0 || page_h <= 0 {
+        return (0, 0, 0, 0);
+    }
+    let scale = (page_w as f64 / img_w as f64).min(page_h as f64 / img_h as f64);
+    let dst_w = ((img_w as f64 * scale).round() as i32).clamp(1, page_w);
+    let dst_h = ((img_h as f64 * scale).round() as i32).clamp(1, page_h);
+    let dst_x = (page_w - dst_w) / 2;
+    let dst_y = (page_h - dst_h) / 2;
+    (dst_x, dst_y, dst_w, dst_h)
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use anyhow::{Result, anyhow};
@@ -50,14 +69,19 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::process::Command;
-    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, RECT, SIZE, WPARAM};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, POINTL, RECT, SIZE, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
-        DeleteDC, DeleteObject, GetDIBits, GetMonitorInfoW, GetObjectW, HGDIOBJ,
-        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        DeleteDC, DeleteObject, GetDIBits, GetDeviceCaps, GetMonitorInfoW, GetObjectW, HALFTONE,
+        HGDIOBJ, HORZRES, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SRCCOPY,
+        SetBrushOrgEx, SetStretchBltMode, StretchDIBits, VERTRES,
     };
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize, IDataObject,
+    };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -66,11 +90,18 @@ mod imp {
         GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HEAP_FLAGS,
         HeapCompact, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
     };
+    use windows::Win32::System::Ole::{
+        DROPEFFECT_COPY, IDropTarget, OleInitialize, OleUninitialize,
+    };
+    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::UI::Controls::Dialogs::{
+        PD_NOPAGENUMS, PD_NOSELECTION, PD_RETURNDC, PRINTDLGW, PrintDlgW,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::Shell::{
-        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
-        SIIGBF_THUMBNAILONLY,
+        IShellFolder, IShellItemImageFactory, SHBindToParent, SHCreateItemFromParsingName,
+        SHParseDisplayName, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
@@ -80,7 +111,7 @@ mod imp {
         SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, WM_NCLBUTTONDOWN,
         WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     };
-    use windows_core::{BOOL, PCWSTR};
+    use windows_core::{BOOL, GUID, PCWSTR};
 
     struct ComGuard {
         initialized: bool,
@@ -772,6 +803,228 @@ mod imp {
         Ok(())
     }
 
+    /// Open the native Windows Photo Printing Wizard (`photowiz.dll`) for `path`.
+    fn open_windows_print_photos_wizard(path: &Path) -> Result<()> {
+        const CLSID_PRINT_PHOTOS_DROP_TARGET: GUID =
+            GUID::from_u128(0x60fd46de_f830_4894_a628_6fa81bc0190d);
+
+        let clean = crate::library::clean_display_path(path);
+        let wide: Vec<u16> = std::ffi::OsStr::new(&clean)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            let ole_init = OleInitialize(None).is_ok();
+            let result = (|| -> Result<()> {
+                let mut pidl = std::ptr::null_mut();
+                SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None)?;
+                if pidl.is_null() {
+                    return Err(anyhow!("SHParseDisplayName returned null PIDL"));
+                }
+
+                let bind_res = (|| -> Result<()> {
+                    let mut child_pidl = std::ptr::null_mut();
+                    let folder: IShellFolder = SHBindToParent(pidl, Some(&mut child_pidl))?;
+                    if child_pidl.is_null() {
+                        return Err(anyhow!("SHBindToParent returned null child PIDL"));
+                    }
+                    let child_slice = [child_pidl as *const _];
+                    let data_object: IDataObject =
+                        folder.GetUIObjectOf(HWND::default(), &child_slice, None)?;
+
+                    let drop_target: IDropTarget = CoCreateInstance(
+                        &CLSID_PRINT_PHOTOS_DROP_TARGET,
+                        None,
+                        CLSCTX_INPROC_SERVER,
+                    )?;
+                    let mut effect = DROPEFFECT_COPY;
+                    drop_target.DragEnter(
+                        &data_object,
+                        MODIFIERKEYS_FLAGS(1),
+                        POINTL { x: 0, y: 0 },
+                        &mut effect,
+                    )?;
+                    let mut drop_effect = DROPEFFECT_COPY;
+                    drop_target.Drop(
+                        &data_object,
+                        MODIFIERKEYS_FLAGS(1),
+                        POINTL { x: 0, y: 0 },
+                        &mut drop_effect,
+                    )?;
+                    Ok(())
+                })();
+
+                CoTaskMemFree(Some(pidl.cast()));
+                bind_res
+            })();
+
+            if ole_init {
+                OleUninitialize();
+            }
+            result
+        }
+    }
+
+    /// Fallback: print an RGBA8 image via Win32 `PrintDlgW` + GDI `StretchDIBits`.
+    /// Returns `Ok(true)` if printed, `Ok(false)` if cancelled by user.
+    fn print_rgba_via_gdi_dialog(
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        doc_name: &str,
+    ) -> Result<bool> {
+        let needed = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| anyhow!("Image dimensions overflow"))?;
+        if width == 0 || height == 0 || rgba.len() < needed {
+            return Err(anyhow!("Invalid image buffer for GDI print"));
+        }
+
+        // Convert RGBA -> BGRA composited over white paper background
+        let mut bgra = vec![0u8; needed];
+        for (src, dst) in rgba[..needed]
+            .chunks_exact(4)
+            .zip(bgra.chunks_exact_mut(4))
+        {
+            let a = src[3] as u32;
+            let inv_a = 255 - a;
+            let r = ((src[0] as u32 * a + 255 * inv_a) / 255) as u8;
+            let g = ((src[1] as u32 * a + 255 * inv_a) / 255) as u8;
+            let b = ((src[2] as u32 * a + 255 * inv_a) / 255) as u8;
+            dst[0] = b;
+            dst[1] = g;
+            dst[2] = r;
+            dst[3] = 255;
+        }
+
+        let wide_doc: Vec<u16> = std::ffi::OsStr::new(doc_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            let mut pd = PRINTDLGW {
+                lStructSize: std::mem::size_of::<PRINTDLGW>() as u32,
+                Flags: PD_RETURNDC | PD_NOPAGENUMS | PD_NOSELECTION,
+                ..Default::default()
+            };
+
+            if !PrintDlgW(&mut pd).as_bool() {
+                return Ok(false);
+            }
+
+            let hdc = pd.hDC;
+            if hdc.is_invalid() {
+                return Err(anyhow!("PrintDlgW returned invalid device context"));
+            }
+
+            let print_res = (|| -> Result<()> {
+                let page_w = GetDeviceCaps(Some(hdc), HORZRES);
+                let page_h = GetDeviceCaps(Some(hdc), VERTRES);
+                let (dst_x, dst_y, dst_w, dst_h) =
+                    super::compute_print_fit_rect(width, height, page_w, page_h);
+                if dst_w <= 0 || dst_h <= 0 {
+                    return Err(anyhow!("Printer reported zero printable page size"));
+                }
+
+                let doc_info = DOCINFOW {
+                    cbSize: std::mem::size_of::<DOCINFOW>() as i32,
+                    lpszDocName: PCWSTR(wide_doc.as_ptr()),
+                    ..Default::default()
+                };
+
+                if StartDocW(hdc, &doc_info) <= 0 {
+                    return Err(anyhow!("StartDocW failed"));
+                }
+                if StartPage(hdc) <= 0 {
+                    let _ = EndDoc(hdc);
+                    return Err(anyhow!("StartPage failed"));
+                }
+
+                let _ = SetStretchBltMode(hdc, HALFTONE);
+                let _ = SetBrushOrgEx(hdc, 0, 0, None);
+
+                let bi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: width as i32,
+                        // Negative height = top-down DIB
+                        biHeight: -(height as i32),
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+
+                let lines = StretchDIBits(
+                    hdc,
+                    dst_x,
+                    dst_y,
+                    dst_w,
+                    dst_h,
+                    0,
+                    0,
+                    width as i32,
+                    height as i32,
+                    Some(bgra.as_ptr().cast()),
+                    &bi,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+
+                let _ = EndPage(hdc);
+                let _ = EndDoc(hdc);
+
+                if lines <= 0 {
+                    return Err(anyhow!("StretchDIBits failed"));
+                }
+                Ok(())
+            })();
+
+            let _ = DeleteDC(hdc);
+            if !pd.hDevMode.is_invalid() {
+                let _ = GlobalFree(Some(pd.hDevMode));
+            }
+            if !pd.hDevNames.is_invalid() {
+                let _ = GlobalFree(Some(pd.hDevNames));
+            }
+
+            print_res.map(|()| true)
+        }
+    }
+
+    /// Print an image file using the native Windows Photo Printing Wizard, falling back to
+    /// Win32 `PrintDlgW` + GDI if the wizard COM server is unavailable.
+    /// Must be called from a non-UI thread (spawns a clean STA thread for COM/OLE).
+    pub fn print_image_file(
+        path: &Path,
+        doc_name: &str,
+        fallback_rgba: Option<(u32, u32, Vec<u8>)>,
+    ) -> Result<bool> {
+        let path_owned = path.to_path_buf();
+        let doc_owned = doc_name.to_string();
+
+        std::thread::spawn(move || -> Result<bool> {
+            if open_windows_print_photos_wizard(&path_owned).is_ok() {
+                return Ok(true);
+            }
+
+            let (w, h, rgba) = if let Some(buf) = fallback_rgba {
+                buf
+            } else {
+                let img = image::open(&path_owned)?.into_rgba8();
+                (img.width(), img.height(), img.into_raw())
+            };
+            print_rgba_via_gdi_dialog(w, h, &rgba, &doc_owned)
+        })
+        .join()
+        .map_err(|_| anyhow!("Print thread panicked"))?
+    }
+
     pub fn open_url_in_browser(url: &str) {
         let _ = Command::new("explorer").arg(url).spawn();
     }
@@ -818,6 +1071,13 @@ mod imp {
     }
     pub fn set_desktop_wallpaper(_path: &std::path::Path) -> Result<()> {
         Ok(())
+    }
+    pub fn print_image_file(
+        _path: &std::path::Path,
+        _doc_name: &str,
+        _fallback_rgba: Option<(u32, u32, Vec<u8>)>,
+    ) -> Result<bool> {
+        Err(anyhow::anyhow!("Printing is only implemented on Windows"))
     }
     pub fn open_url_in_browser(_url: &str) {}
     pub fn open_windows_default_apps() {}
@@ -907,6 +1167,14 @@ pub fn set_desktop_wallpaper(path: &std::path::Path) -> Result<()> {
     imp::set_desktop_wallpaper(path)
 }
 
+pub fn print_image_file(
+    path: &std::path::Path,
+    doc_name: &str,
+    fallback_rgba: Option<(u32, u32, Vec<u8>)>,
+) -> Result<bool> {
+    imp::print_image_file(path, doc_name, fallback_rgba)
+}
+
 pub fn open_url_in_browser(url: &str) {
     imp::open_url_in_browser(url);
 }
@@ -945,7 +1213,7 @@ pub fn check_github_latest_release(repo_api_url: &str) -> Result<ReleaseInfo> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer_version;
+    use super::{compute_print_fit_rect, is_newer_version};
 
     #[test]
     fn test_is_newer_version() {
@@ -955,5 +1223,16 @@ mod tests {
         assert!(!is_newer_version("0.3.0", "v0.3.0"));
         assert!(!is_newer_version("0.3.1", "0.3.0"));
         assert!(!is_newer_version("1.0.0", "0.9.9"));
+    }
+
+    #[test]
+    fn test_compute_print_fit_rect() {
+        // Landscape image on portrait A4-like page (2000 x 3000)
+        assert_eq!(compute_print_fit_rect(1000, 500, 2000, 3000), (0, 1000, 2000, 1000));
+        // Portrait image on landscape page (3000 x 2000)
+        assert_eq!(compute_print_fit_rect(500, 1000, 3000, 2000), (1000, 0, 1000, 2000));
+        // Invalid dimensions
+        assert_eq!(compute_print_fit_rect(0, 100, 2000, 3000), (0, 0, 0, 0));
+        assert_eq!(compute_print_fit_rect(100, 100, 0, 3000), (0, 0, 0, 0));
     }
 }
