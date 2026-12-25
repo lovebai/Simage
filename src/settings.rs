@@ -326,38 +326,67 @@ impl SettingsWindow {
 
     fn register_associations(&mut self, cx: &mut Context<Self>) {
         let snap = self.snapshot(cx);
-        let s = tr(snap.language);
-        match win_ext::register_file_associations(&snap.associated_extensions) {
-            Ok(()) => self.show_banner(s.toast_assoc_ok, cx),
-            Err(e) => self.show_banner(format!("Error: {}", e), cx),
-        }
+        let ok_msg = tr(snap.language).toast_assoc_ok;
+        let exts = snap.associated_extensions;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::register_file_associations(&exts) })
+                .await;
+            let _ = this.update(cx, |win, cx| match res {
+                Ok(()) => win.show_banner(ok_msg, cx),
+                Err(e) => win.show_banner(format!("Error: {}", e), cx),
+            });
+        })
+        .detach();
     }
 
     fn unregister_associations(&mut self, cx: &mut Context<Self>) {
         let snap = self.snapshot(cx);
-        let s = tr(snap.language);
-        match win_ext::unregister_file_associations() {
-            Ok(()) => self.show_banner(s.toast_assoc_removed, cx),
-            Err(e) => self.show_banner(format!("Error: {}", e), cx),
-        }
+        let ok_msg = tr(snap.language).toast_assoc_removed;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::unregister_file_associations() })
+                .await;
+            let _ = this.update(cx, |win, cx| match res {
+                Ok(()) => win.show_banner(ok_msg, cx),
+                Err(e) => win.show_banner(format!("Error: {}", e), cx),
+            });
+        })
+        .detach();
     }
 
     fn register_context_menu(&mut self, cx: &mut Context<Self>) {
         let snap = self.snapshot(cx);
-        let s = tr(snap.language);
-        match win_ext::register_context_menu() {
-            Ok(()) => self.show_banner(s.toast_ctx_menu_ok, cx),
-            Err(e) => self.show_banner(format!("Error: {}", e), cx),
-        }
+        let ok_msg = tr(snap.language).toast_ctx_menu_ok;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::register_context_menu() })
+                .await;
+            let _ = this.update(cx, |win, cx| match res {
+                Ok(()) => win.show_banner(ok_msg, cx),
+                Err(e) => win.show_banner(format!("Error: {}", e), cx),
+            });
+        })
+        .detach();
     }
 
     fn unregister_context_menu(&mut self, cx: &mut Context<Self>) {
         let snap = self.snapshot(cx);
-        let s = tr(snap.language);
-        match win_ext::unregister_context_menu() {
-            Ok(()) => self.show_banner(s.toast_ctx_menu_removed, cx),
-            Err(e) => self.show_banner(format!("Error: {}", e), cx),
-        }
+        let ok_msg = tr(snap.language).toast_ctx_menu_removed;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::unregister_context_menu() })
+                .await;
+            let _ = this.update(cx, |win, cx| match res {
+                Ok(()) => win.show_banner(ok_msg, cx),
+                Err(e) => win.show_banner(format!("Error: {}", e), cx),
+            });
+        })
+        .detach();
     }
 
     fn check_for_updates(&mut self, cx: &mut Context<Self>) {

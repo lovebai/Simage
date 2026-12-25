@@ -946,7 +946,9 @@ fn decode_raw_file(path: &Path, format_name: &str) -> Result<DecodedImage> {
     let crop_bottom = raw.crops[2];
     let crop_left = raw.crops[3];
     let (start_x, start_y, active_w, active_h) =
-        if crop_left + crop_right + 4 <= w && crop_top + crop_bottom + 4 <= h {
+        if crop_left.saturating_add(crop_right).saturating_add(4) <= w
+            && crop_top.saturating_add(crop_bottom).saturating_add(4) <= h
+        {
             (
                 crop_left,
                 crop_top,
@@ -1175,54 +1177,81 @@ fn decode_via_wic(_path: &Path, _format_name: &str) -> Result<DecodedImage> {
     Err(anyhow!("WIC is only available on Windows"))
 }
 
+fn has_external_cli(bin: &str) -> bool {
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "windows")]
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let mut cmd = Command::new(bin);
+    cmd.arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.status().is_ok()
+}
+
 /// Optional graceful fallback using ImageMagick (`magick`) or `ffmpeg` if installed on the system.
 fn decode_via_external_cli(path: &Path, format_name: &str) -> Result<DecodedImage> {
     use std::process::Command;
 
+    static HAS_MAGICK: OnceLock<bool> = OnceLock::new();
+    static HAS_FFMPEG: OnceLock<bool> = OnceLock::new();
+
     #[cfg(target_os = "windows")]
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-    // Try ImageMagick `magick`
-    let mut magick_cmd = Command::new("magick");
-    magick_cmd.arg(path).arg("-auto-orient").arg("png:-");
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        magick_cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    if let Ok(output) = magick_cmd.output() {
-        if output.status.success() && !output.stdout.is_empty() {
-            if let Ok(dyn_img) = image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
-            {
-                return Ok(DecodedImage::from_single_rgba(
-                    dyn_img.into_rgba8(),
-                    format_name.to_string(),
-                    "RGBA8 (ImageMagick)".to_string(),
-                ));
+    // Try ImageMagick `magick` (probed once per process)
+    if *HAS_MAGICK.get_or_init(|| has_external_cli("magick")) {
+        let mut magick_cmd = Command::new("magick");
+        magick_cmd.arg(path).arg("-auto-orient").arg("png:-");
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            magick_cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(output) = magick_cmd.output() {
+            if output.status.success() && !output.stdout.is_empty() {
+                if let Ok(dyn_img) =
+                    image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
+                {
+                    return Ok(DecodedImage::from_single_rgba(
+                        dyn_img.into_rgba8(),
+                        format_name.to_string(),
+                        "RGBA8 (ImageMagick)".to_string(),
+                    ));
+                }
             }
         }
     }
 
-    // Try `ffmpeg`
-    let mut ffmpeg_cmd = Command::new("ffmpeg");
-    ffmpeg_cmd
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        ffmpeg_cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    if let Ok(output) = ffmpeg_cmd.output() {
-        if output.status.success() && !output.stdout.is_empty() {
-            if let Ok(dyn_img) = image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
-            {
-                return Ok(DecodedImage::from_single_rgba(
-                    dyn_img.into_rgba8(),
-                    format_name.to_string(),
-                    "RGBA8 (FFmpeg)".to_string(),
-                ));
+    // Try `ffmpeg` (probed once per process)
+    if *HAS_FFMPEG.get_or_init(|| has_external_cli("ffmpeg")) {
+        let mut ffmpeg_cmd = Command::new("ffmpeg");
+        ffmpeg_cmd
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            ffmpeg_cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if let Ok(output) = ffmpeg_cmd.output() {
+            if output.status.success() && !output.stdout.is_empty() {
+                if let Ok(dyn_img) =
+                    image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
+                {
+                    return Ok(DecodedImage::from_single_rgba(
+                        dyn_img.into_rgba8(),
+                        format_name.to_string(),
+                        "RGBA8 (FFmpeg)".to_string(),
+                    ));
+                }
             }
         }
     }
@@ -1428,6 +1457,11 @@ impl ThumbnailLruCache {
         self.entries.contains_key(path)
     }
 
+    pub fn peek(&self, path: &Path) -> Option<Arc<RenderImage>> {
+        self.entries.get(path).cloned()
+    }
+
+    #[allow(dead_code)]
     pub fn get(&mut self, path: &Path) -> Option<Arc<RenderImage>> {
         let thumb = self.entries.get(path)?.clone();
         if let Some(pos) = self.order.iter().position(|p| p == path) {

@@ -1754,7 +1754,7 @@ fn render_gallery(
         .map(|idx| {
             let path = viewer.library.files[idx].clone();
             let is_active = Some(idx) == viewer.library.current_index;
-            let thumb = viewer.thumbnails.get(&path);
+            let thumb = viewer.thumbnails.peek(&path);
             let file_name = path
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -2301,7 +2301,11 @@ fn render_context_menu(
                 ctx_menu_item("ctx-save-as", s.save_as, false, theme).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.close_context_menu(cx);
-                        this.save_as_dialog(false, window, cx);
+                        this.save_as_dialog(
+                            this.crop_mode && this.crop_selection.is_some(),
+                            window,
+                            cx,
+                        );
                     },
                 )),
             )

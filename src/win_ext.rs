@@ -98,7 +98,7 @@ mod imp {
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SEE_MASK_CLASSNAME, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
         SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
-        ShellExecuteExW,
+        ShellExecuteExW, ShellExecuteW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
@@ -1019,7 +1019,21 @@ mod imp {
     }
 
     pub fn open_url_in_browser(url: &str) {
-        let _ = Command::new("explorer").arg(url).spawn();
+        let wide_verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let wide_url: Vec<u16> = std::ffi::OsStr::new(url)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = ShellExecuteW(
+                None,
+                PCWSTR(wide_verb.as_ptr()),
+                PCWSTR(wide_url.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
+        }
     }
 
     /// Remove per-user HKCU Explorer context menu & file associations (used by `--unregister`).

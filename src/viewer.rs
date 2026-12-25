@@ -58,6 +58,56 @@ pub enum CropDragMode {
     Move,
 }
 
+/// Adjust an existing `CropRect` to match `aspect` while preserving its center and clamping
+/// strictly inside `[0..img_w, 0..img_h]`.
+pub fn fit_crop_rect_to_aspect(
+    rect: CropRect,
+    aspect: CropAspect,
+    img_w: u32,
+    img_h: u32,
+) -> CropRect {
+    let Some(ratio) = aspect.ratio() else {
+        return rect;
+    };
+    if img_w == 0 || img_h == 0 {
+        return rect;
+    }
+    let cx = rect.x as f32 + rect.width as f32 * 0.5;
+    let cy = rect.y as f32 + rect.height as f32 * 0.5;
+
+    let mut w = rect.width.max(1) as f32;
+    let mut h = (w / ratio).max(1.0);
+    if h > rect.height as f32 {
+        h = rect.height.max(1) as f32;
+        w = (h * ratio).max(1.0);
+    }
+
+    if w > img_w as f32 {
+        w = img_w as f32;
+        h = (w / ratio).max(1.0);
+    }
+    if h > img_h as f32 {
+        h = img_h as f32;
+        w = (h * ratio).max(1.0);
+    }
+
+    let nw = (w.round() as u32).clamp(1, img_w);
+    let nh = (h.round() as u32).clamp(1, img_h);
+    let nx = (cx - nw as f32 * 0.5)
+        .round()
+        .clamp(0.0, img_w.saturating_sub(nw) as f32) as u32;
+    let ny = (cy - nh as f32 * 0.5)
+        .round()
+        .clamp(0.0, img_h.saturating_sub(nh) as f32) as u32;
+
+    CropRect {
+        x: nx,
+        y: ny,
+        width: nw,
+        height: nh,
+    }
+}
+
 /// Translate `origin` by `(dx, dy)` in image-pixel coordinates while clamping strictly within
 /// `[0..img_w, 0..img_h]` and preserving the selection's width and height.
 pub fn move_crop_rect(origin: CropRect, dx: f32, dy: f32, img_w: u32, img_h: u32) -> CropRect {
@@ -1413,6 +1463,14 @@ impl ImageViewer {
 
     pub fn set_crop_aspect(&mut self, aspect: CropAspect, cx: &mut Context<Self>) {
         self.crop_aspect = aspect;
+        if let (Some(rect), Some(current)) = (self.crop_selection, &self.current) {
+            self.crop_selection = Some(fit_crop_rect_to_aspect(
+                rect,
+                aspect,
+                current.display_width,
+                current.display_height,
+            ));
+        }
         cx.notify();
     }
 
@@ -1769,15 +1827,11 @@ impl ImageViewer {
     }
 
     pub fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
-        if self.current.is_none() {
-            return;
-        }
-        let current_scale = self.effective_zoom(self.last_canvas_size);
-        let new_scale = (current_scale * factor).clamp(0.05, 16.0);
-        self.zoom_mode = ZoomMode::Custom;
-        self.zoom_scale = new_scale;
-        self.maybe_upgrade_full_res_for_zoom(cx);
-        cx.notify();
+        let center = Point::new(
+            self.last_canvas_origin.x + self.last_canvas_size.width * 0.5,
+            self.last_canvas_origin.y + self.last_canvas_size.height * 0.5,
+        );
+        self.zoom_at(factor, center, cx);
     }
 
     /// Zoom smoothly anchored at the mouse cursor position so the pixel under the cursor stays stationary.
@@ -3009,5 +3063,21 @@ mod tests {
         };
         assert_eq!(semi.hex(), "#0080FF80");
         assert!(semi.rgb_str().starts_with("rgba(0, 128, 255,"));
+    }
+
+    #[test]
+    fn test_fit_crop_rect_to_aspect() {
+        let rect = CropRect {
+            x: 100,
+            y: 100,
+            width: 400,
+            height: 200,
+        };
+        let square =
+            super::fit_crop_rect_to_aspect(rect, super::CropAspect::Square1x1, 1000, 1000);
+        assert_eq!(square.width, 200);
+        assert_eq!(square.height, 200);
+        assert_eq!(square.x, 200);
+        assert_eq!(square.y, 100);
     }
 }

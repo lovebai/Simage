@@ -80,7 +80,12 @@ impl AppConfig {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(&path, json);
+            let tmp_path = path.with_extension(format!("json.tmp_{}", std::process::id()));
+            if fs::write(&tmp_path, json).is_ok() {
+                if fs::rename(&tmp_path, &path).is_err() {
+                    let _ = fs::remove_file(&tmp_path);
+                }
+            }
         }
     }
 }
