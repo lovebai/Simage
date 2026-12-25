@@ -82,16 +82,13 @@ impl SettingsWindow {
         viewer: WeakEntity<ImageViewer>,
         main_window: AnyWindowHandle,
         initial_tab: SettingsTab,
+        is_dark: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        let is_dark = viewer
-            .upgrade()
-            .map(|v| v.read(cx).theme_mode == ThemeMode::Dark)
-            .unwrap_or(true);
         win_ext::set_window_icon(window);
         win_ext::set_window_dark_mode(window, is_dark);
 
@@ -112,10 +109,15 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    pub fn sync_from_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let snap = self.snapshot(cx);
-        win_ext::set_window_dark_mode(window, snap.theme_mode == ThemeMode::Dark);
-        window.set_window_title(tr(snap.language).settings_window_title);
+    pub fn sync_from_viewer(
+        &mut self,
+        language: Language,
+        theme_mode: ThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        win_ext::set_window_dark_mode(window, theme_mode == ThemeMode::Dark);
+        window.set_window_title(tr(language).settings_window_title);
         cx.notify();
     }
 

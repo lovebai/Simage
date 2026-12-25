@@ -139,6 +139,10 @@ pub fn render_viewer(
         .when(viewer.pending_delete_confirm, |el| {
             el.child(render_delete_confirm_overlay(viewer, theme, s, cx))
         })
+        // 8. Unsaved Edits Close Confirmation Modal
+        .when(viewer.pending_close_confirm, |el| {
+            el.child(render_close_confirm_overlay(viewer, theme, s, cx))
+        })
 }
 
 struct ToolbarTooltip {
@@ -2016,16 +2020,16 @@ fn render_delete_confirm_overlay(
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
     let file_name = viewer
-        .current
-        .as_ref()
-        .map(|c| c.file_meta.file_name.clone())
+        .library
+        .current_path()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_string())
         .or_else(|| {
             viewer
-                .library
-                .current_path()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .map(|n| n.to_string())
+                .current
+                .as_ref()
+                .map(|c| c.file_meta.file_name.clone())
         })
         .unwrap_or_default();
 
@@ -2110,6 +2114,88 @@ fn render_delete_confirm_overlay(
                                     this.confirm_trash_current(window, cx)
                                 }))
                                 .child(s.delete_confirm_ok),
+                        ),
+                ),
+        )
+}
+
+fn render_close_confirm_overlay(
+    _viewer: &ImageViewer,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    div()
+        .id("close-confirm-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(theme.overlay_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(cx.listener(|this, _, _, cx| this.cancel_close_app(cx)))
+        .child(
+            div()
+                .w(px(400.0))
+                .p(px(22.0))
+                .rounded(px(12.0))
+                .bg(theme.panel_bg)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(s.close_confirm_title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .child(s.close_confirm_desc),
+                )
+                .child(
+                    div()
+                        .mt(px(4.0))
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("close-confirm-cancel")
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.surface)
+                                .hover(move |st| st.bg(theme.surface_hover))
+                                .text_xs()
+                                .text_color(theme.text)
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_close_app(cx)))
+                                .child(s.close_confirm_cancel),
+                        )
+                        .child(
+                            div()
+                                .id("close-confirm-discard")
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.danger)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(gpui::white())
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_close_app(window, cx);
+                                }))
+                                .child(s.close_confirm_discard),
                         ),
                 ),
         )

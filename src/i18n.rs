@@ -216,6 +216,12 @@ pub struct Strings {
     pub delete_confirm_ok: &'static str,
     pub delete_confirm_cancel: &'static str,
 
+    // Unsaved edits close confirm dialog
+    pub close_confirm_title: &'static str,
+    pub close_confirm_desc: &'static str,
+    pub close_confirm_discard: &'static str,
+    pub close_confirm_cancel: &'static str,
+
     // Status badges
     pub badge_locked: &'static str,
     pub badge_slideshow: &'static str,
@@ -253,6 +259,7 @@ pub struct Strings {
     pub toast_saved: &'static str,
     pub toast_save_overwritten: &'static str,
     pub toast_save_unsupported_format: &'static str,
+    pub toast_no_unsaved_edits: &'static str,
     pub toast_print_opened: &'static str,
     pub toast_print_failed: &'static str,
     pub toast_picker_on: &'static str,
@@ -427,6 +434,11 @@ pub fn tr(lang: Language) -> Strings {
             delete_confirm_ok: "移至回收站 (Enter)",
             delete_confirm_cancel: "取消 (Esc)",
 
+            close_confirm_title: "存在未保存的编辑",
+            close_confirm_desc: "当前图片有未保存的旋转、翻转或裁剪修改，确定放弃更改并退出吗？",
+            close_confirm_discard: "放弃并退出 (Enter)",
+            close_confirm_cancel: "取消 (Esc)",
+
             badge_locked: "缩放已锁",
             badge_slideshow: "幻灯片",
             badge_pinned: "已置顶",
@@ -461,6 +473,7 @@ pub fn tr(lang: Language) -> Strings {
             toast_saved: "图片已保存",
             toast_save_overwritten: "已覆盖原图",
             toast_save_unsupported_format: "当前格式不支持直接覆盖，请使用另存为 (Ctrl+Shift+S)",
+            toast_no_unsaved_edits: "当前没有需要保存的修改",
             toast_print_opened: "已打开打印窗口",
             toast_print_failed: "打印失败",
             toast_picker_on: "已开启颜色拾取器 (点击图片复制 HEX)",
@@ -632,6 +645,11 @@ pub fn tr(lang: Language) -> Strings {
             delete_confirm_ok: "Move to Trash (Enter)",
             delete_confirm_cancel: "Cancel (Esc)",
 
+            close_confirm_title: "Unsaved Edits",
+            close_confirm_desc: "The current image has unsaved rotation, flip, or crop changes. Discard changes and exit?",
+            close_confirm_discard: "Discard & Exit (Enter)",
+            close_confirm_cancel: "Cancel (Esc)",
+
             badge_locked: "LOCKED",
             badge_slideshow: "SLIDESHOW",
             badge_pinned: "PINNED",
@@ -666,6 +684,7 @@ pub fn tr(lang: Language) -> Strings {
             toast_saved: "Image saved",
             toast_save_overwritten: "Saved & overwritten",
             toast_save_unsupported_format: "This format cannot be overwritten directly; please use Save As (Ctrl+Shift+S)",
+            toast_no_unsaved_edits: "No unsaved edits to save",
             toast_print_opened: "Opened print dialog",
             toast_print_failed: "Print failed",
             toast_picker_on: "Color picker active (click image to copy HEX)",

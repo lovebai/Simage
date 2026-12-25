@@ -3,7 +3,7 @@ use crate::i18n::{Language, Strings, tr};
 use crate::image_loader::{
     CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache,
     can_overwrite_format, decode_image_file, decode_image_for_display, decode_thumbnail,
-    sample_bgra_pixel, save_rgba_to_path,
+    ensure_save_extension, sample_bgra_pixel, save_rgba_to_path,
 };
 use crate::library::{
     ExifInfo, FileMetadataInfo, ImageLibrary, SortBy, SortOrder, read_exif_info,
@@ -220,6 +220,7 @@ pub struct ImageViewer {
     pub settings_window: Option<WindowHandle<SettingsWindow>>,
     pub pending_save_confirm: Option<bool>,
     pub pending_delete_confirm: bool,
+    pub pending_close_confirm: bool,
     pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
     pub window_fit_mode: bool,
@@ -309,6 +310,7 @@ impl ImageViewer {
             settings_window: None,
             pending_save_confirm: None,
             pending_delete_confirm: false,
+            pending_close_confirm: false,
             context_menu_pos: None,
             frameless_mode: initial_frameless,
             window_fit_mode: initial_frameless,
@@ -353,8 +355,15 @@ impl ImageViewer {
 
         let viewer_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
+            let mut allow_close = true;
             if let Some(entity) = viewer_weak.upgrade() {
                 entity.update(cx, |v, cx| {
+                    if v.has_unsaved_edits() && !v.pending_close_confirm {
+                        v.pending_close_confirm = true;
+                        cx.notify();
+                        allow_close = false;
+                        return;
+                    }
                     v.persist_config(Some(window));
                     if let Some(settings_win) = v.settings_window.take() {
                         let _ = settings_win.update(cx, |_, win, _| {
@@ -363,8 +372,10 @@ impl ImageViewer {
                     }
                 });
             }
-            cx.quit();
-            true
+            if allow_close {
+                cx.quit();
+            }
+            allow_close
         });
 
         if let Some(path) = initial_path {
@@ -521,6 +532,11 @@ impl ImageViewer {
         };
         if crop_only && self.crop_selection.is_none() {
             let msg = self.s().toast_crop_empty;
+            self.show_toast(msg, cx);
+            return;
+        }
+        if !crop_only && !self.has_unsaved_edits() {
+            let msg = self.s().toast_no_unsaved_edits;
             self.show_toast(msg, cx);
             return;
         }
@@ -728,7 +744,8 @@ impl ImageViewer {
                 })
                 .await;
 
-            if let Some(dest_path) = dest {
+            if let Some(raw_dest) = dest {
+                let dest_path = ensure_save_extension(raw_dest);
                 let save_path = dest_path.clone();
                 let res = cx
                     .background_executor()
@@ -945,6 +962,14 @@ impl ImageViewer {
                     }
                 }
                 Err(err) => {
+                    if let Some(prev) = viewer.current.take() {
+                        viewer.drop_loaded_display(prev, win.as_deref_mut(), cx);
+                    }
+                    viewer.transform.reset();
+                    viewer.crop_mode = false;
+                    viewer.reset_crop_selection();
+                    viewer.color_picker_mode = false;
+                    viewer.picked_color = None;
                     viewer.error_needs_heif_plugin = crate::image_loader::is_heif_path(&load_path)
                         && !crate::heif_codec::plugin_status().is_available();
                     viewer.error_message = Some(format!("{}", err));
@@ -1400,6 +1425,68 @@ impl ImageViewer {
         let Some(current) = &self.current else {
             return;
         };
+
+        // If still displaying a downscaled proxy, decode full resolution before cropping
+        // so we never permanently bake proxy resolution into a cropped image.
+        if current.decoded.is_proxy && !current.is_cropped {
+            let path = current.path.clone();
+            let meta = current.file_meta.clone();
+            let exif = current.exif.clone();
+            let transform = self.transform;
+            let load_gen = self.load_generation;
+            self.crop_mode = false;
+            self.reset_crop_selection();
+            cx.notify();
+
+            self._transform_task = Some(cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let full = decode_image_file(&path)?;
+                        let cropped = full
+                            .cropped(transform, rect)
+                            .ok_or_else(|| anyhow::anyhow!("Failed to crop full-res image"))?;
+                        Ok::<_, anyhow::Error>(cropped)
+                    })
+                    .await;
+                let _ = this.update(cx, |viewer, cx| {
+                    if viewer.load_generation != load_gen {
+                        if let Ok(cropped) = res {
+                            cx.drop_image(cropped.render_image, None);
+                        }
+                        return;
+                    }
+                    match res {
+                        Ok(new_decoded) => {
+                            let cur_path = viewer
+                                .current
+                                .as_ref()
+                                .map(|c| c.path.clone())
+                                .unwrap_or_default();
+                            if let Some(prev) = viewer.current.take() {
+                                viewer.drop_loaded_display(prev, None, cx);
+                            }
+                            viewer.transform.reset();
+                            let mut disp =
+                                viewer.build_loaded_display(cur_path, new_decoded, meta, exif);
+                            disp.is_cropped = true;
+                            viewer.current = Some(disp);
+                            viewer.pan_offset = Point::default();
+                            viewer.zoom_mode = ZoomMode::FitToWindow;
+                            viewer.recompute_fit_zoom();
+                            let msg = viewer.s().toast_crop_applied;
+                            viewer.show_toast(msg, cx);
+                            cx.notify();
+                        }
+                        Err(e) => {
+                            viewer.show_toast(format!("Crop failed: {}", e), cx);
+                        }
+                    }
+                });
+            }));
+            return;
+        }
+
         let Some(new_decoded) = current.decoded.cropped(self.transform, rect) else {
             return;
         };
@@ -1537,6 +1624,7 @@ impl ImageViewer {
         }
         self.fullres_loading_gen = self.load_generation;
         let load_gen = self.load_generation;
+        let transform_gen = self.transform_generation;
         let path = current.path.clone();
         let transform = self.transform;
 
@@ -1550,35 +1638,56 @@ impl ImageViewer {
                 })
                 .await;
 
-            if let Ok((full, render_image, w, h)) = res {
-                let _ = this.update(cx, |viewer, cx| {
-                    if viewer.load_generation != load_gen {
-                        cx.drop_image(render_image, None);
-                        cx.drop_image(full.render_image, None);
-                        return;
-                    }
-                    if let Some(current) = &mut viewer.current {
-                        if current.is_cropped {
+            match res {
+                Ok((full, render_image, w, h)) => {
+                    let _ = this.update(cx, |viewer, cx| {
+                        if viewer.load_generation != load_gen {
                             cx.drop_image(render_image, None);
                             cx.drop_image(full.render_image, None);
                             return;
                         }
-                        let old_render = current.render_image.clone();
-                        let old_base = current.decoded.render_image.clone();
-                        let old_in_cache = viewer.cache.contains(&current.path);
-                        current.decoded = full;
-                        current.render_image = render_image;
-                        current.display_width = w;
-                        current.display_height = h;
-                        if old_render.id != old_base.id {
-                            cx.drop_image(old_render, None);
+                        if let Some(current) = &mut viewer.current {
+                            if current.is_cropped {
+                                cx.drop_image(render_image, None);
+                                cx.drop_image(full.render_image, None);
+                                return;
+                            }
+                            let old_render = current.render_image.clone();
+                            let old_base = current.decoded.render_image.clone();
+                            let old_in_cache = viewer.cache.contains(&current.path);
+                            current.decoded = full;
+                            if viewer.transform_generation != transform_gen {
+                                // User rotated/flipped while upgrading: discard stale orientation
+                                // and re-apply the latest transform to the full-res image.
+                                if render_image.id != current.decoded.render_image.id {
+                                    cx.drop_image(render_image, None);
+                                }
+                                if !old_in_cache {
+                                    cx.drop_image(old_base, None);
+                                }
+                                viewer.apply_current_transform(cx);
+                                return;
+                            }
+                            current.render_image = render_image;
+                            current.display_width = w;
+                            current.display_height = h;
+                            if old_render.id != old_base.id {
+                                cx.drop_image(old_render, None);
+                            }
+                            if !old_in_cache {
+                                cx.drop_image(old_base, None);
+                            }
+                            cx.notify();
                         }
-                        if !old_in_cache {
-                            cx.drop_image(old_base, None);
+                    });
+                }
+                Err(_) => {
+                    let _ = this.update(cx, |viewer, _cx| {
+                        if viewer.fullres_loading_gen == load_gen {
+                            viewer.fullres_loading_gen = 0;
                         }
-                        cx.notify();
-                    }
-                });
+                    });
+                }
             }
         }));
     }
@@ -2267,10 +2376,12 @@ impl ImageViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let language = self.language;
+        let theme_mode = self.theme_mode;
         if let Some(handle) = self.settings_window {
             let res = handle.update(cx, |settings, win, cx| {
                 settings.set_tab(initial_tab, cx);
-                settings.sync_from_viewer(win, cx);
+                settings.sync_from_viewer(language, theme_mode, win, cx);
                 win.activate_window();
             });
             if res.is_ok() {
@@ -2280,6 +2391,7 @@ impl ImageViewer {
         }
 
         let title = self.s().settings_window_title;
+        let is_dark = theme_mode == ThemeMode::Dark;
         let viewer_weak = cx.entity().downgrade();
         let main_window = window.window_handle();
         let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
@@ -2295,7 +2407,9 @@ impl ImageViewer {
                 ..Default::default()
             },
             move |win, cx| {
-                cx.new(|cx| SettingsWindow::new(viewer_weak, main_window, initial_tab, win, cx))
+                cx.new(|cx| {
+                    SettingsWindow::new(viewer_weak, main_window, initial_tab, is_dark, win, cx)
+                })
             },
         );
 
@@ -2310,16 +2424,54 @@ impl ImageViewer {
     }
 
     fn sync_settings_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.settings_window {
+        let Some(handle) = self.settings_window else {
+            return;
+        };
+        let language = self.language;
+        let theme_mode = self.theme_mode;
+        let viewer_weak = cx.entity().downgrade();
+        // Defer cross-window entity update until after the current event/update lease ends,
+        // preventing GPUI double-lease panics when SettingsWindow <-> ImageViewer sync each other.
+        cx.defer(move |cx| {
             if handle
                 .update(cx, |settings, win, cx| {
-                    settings.sync_from_viewer(win, cx);
+                    settings.sync_from_viewer(language, theme_mode, win, cx);
                 })
                 .is_err()
             {
-                self.settings_window = None;
+                let _ = viewer_weak.update(cx, |viewer, _| {
+                    viewer.settings_window = None;
+                });
             }
+        });
+    }
+
+    pub fn request_close_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_unsaved_edits() {
+            self.pending_close_confirm = true;
+            cx.notify();
+            return;
         }
+        self.confirm_close_app(window, cx);
+    }
+
+    pub fn cancel_close_app(&mut self, cx: &mut Context<Self>) {
+        if self.pending_close_confirm {
+            self.pending_close_confirm = false;
+            cx.notify();
+        }
+    }
+
+    pub fn confirm_close_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_close_confirm = false;
+        self.persist_config(Some(window));
+        if let Some(settings_win) = self.settings_window.take() {
+            let _ = settings_win.update(cx, |_, win, _| {
+                win.remove_window();
+            });
+        }
+        window.remove_window();
+        cx.quit();
     }
 
     // --- Slideshow ---
@@ -2446,6 +2598,16 @@ impl ImageViewer {
         let shift = event.keystroke.modifiers.shift;
         let alt = event.keystroke.modifiers.alt;
 
+        // Handle Unsaved Edits Close confirmation modal keys
+        if self.pending_close_confirm {
+            match key {
+                "enter" => self.confirm_close_app(window, cx),
+                "escape" => self.cancel_close_app(cx),
+                _ => {}
+            }
+            return;
+        }
+
         // Handle Delete confirmation modal keys first
         if self.pending_delete_confirm {
             match key {
@@ -2546,15 +2708,10 @@ impl ImageViewer {
                     cx.notify();
                 } else if self.slideshow_active {
                     self.toggle_slideshow(window, cx);
+                } else if window.is_fullscreen() {
+                    window.toggle_fullscreen();
                 } else {
-                    self.persist_config(Some(window));
-                    if let Some(settings_win) = self.settings_window.take() {
-                        let _ = settings_win.update(cx, |_, win, _| {
-                            win.remove_window();
-                        });
-                    }
-                    window.remove_window();
-                    cx.quit();
+                    self.request_close_app(window, cx);
                 }
             }
             _ => {}

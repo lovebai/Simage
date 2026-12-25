@@ -340,15 +340,48 @@ fn transform_image_owned(pixels: RgbaImage, transform: ImageTransform) -> RgbaIm
 }
 
 /// Whether the file extension supports direct raster overwrite via `save_rgba_to_path`.
+/// WebP is intentionally excluded because `image` only supports lossless WebP encoding,
+/// which would bloat lossy WebP files on overwrite (use Save As instead).
 pub fn can_overwrite_format(path: &Path) -> bool {
     let ext = file_ext_lower(path);
     matches!(
         ext.as_str(),
-        "png" | "jpg" | "jpeg" | "bmp" | "webp" | "tif" | "tiff" | "ico" | "qoi" | "tga"
+        "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff" | "ico" | "qoi" | "tga"
     )
 }
 
-/// Save an RGBA image to disk, inferring format from file extension.
+/// Ensure a Save As destination path has an image file extension (defaulting to `.png`).
+pub fn ensure_save_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_none() {
+        path.with_extension("png")
+    } else {
+        path
+    }
+}
+
+/// Convert `&RgbaImage` directly to an opaque RGB8 buffer (compositing alpha over white)
+/// without cloning the full 4-channel RGBA image first.
+fn rgba_ref_to_rgb8(rgba: &RgbaImage) -> image::RgbImage {
+    let (w, h) = rgba.dimensions();
+    let mut rgb = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(3));
+    for px in rgba.as_raw().chunks_exact(4) {
+        let a = px[3] as u32;
+        if a == 255 {
+            rgb.push(px[0]);
+            rgb.push(px[1]);
+            rgb.push(px[2]);
+        } else {
+            let inv_a = 255 - a;
+            rgb.push(((px[0] as u32 * a + 255 * inv_a) / 255) as u8);
+            rgb.push(((px[1] as u32 * a + 255 * inv_a) / 255) as u8);
+            rgb.push(((px[2] as u32 * a + 255 * inv_a) / 255) as u8);
+        }
+    }
+    image::RgbImage::from_raw(w, h, rgb).expect("RGB buffer size matches dimensions")
+}
+
+/// Atomically save an RGBA image to disk (write to temp file in same directory, then rename),
+/// inferring format from file extension. Uses JPEG quality 92 to avoid visible degradation.
 pub fn save_rgba_to_path(rgba: &RgbaImage, path: &Path) -> Result<()> {
     let ext = path
         .extension()
@@ -356,37 +389,80 @@ pub fn save_rgba_to_path(rgba: &RgbaImage, path: &Path) -> Result<()> {
         .unwrap_or("png")
         .to_ascii_lowercase();
 
-    let dyn_img = DynamicImage::ImageRgba8(rgba.clone());
-    match ext.as_str() {
-        "jpg" | "jpeg" => {
-            dyn_img.to_rgb8().save_with_format(path, ImageFormat::Jpeg)?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let unique_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(
+        ".{}.simage_tmp_{}_{}",
+        file_name,
+        std::process::id(),
+        unique_ns
+    ));
+
+    let write_res = (|| -> Result<()> {
+        match ext.as_str() {
+            "jpg" | "jpeg" => {
+                let rgb = rgba_ref_to_rgb8(rgba);
+                let file = File::create(&tmp_path)?;
+                let mut writer = std::io::BufWriter::new(file);
+                let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 92);
+                encoder.encode(
+                    rgb.as_raw(),
+                    rgb.width(),
+                    rgb.height(),
+                    image::ExtendedColorType::Rgb8,
+                )?;
+            }
+            "bmp" => {
+                let rgb = rgba_ref_to_rgb8(rgba);
+                rgb.save_with_format(&tmp_path, ImageFormat::Bmp)?;
+            }
+            "webp" => {
+                rgba.save_with_format(&tmp_path, ImageFormat::WebP)?;
+            }
+            "tif" | "tiff" => {
+                rgba.save_with_format(&tmp_path, ImageFormat::Tiff)?;
+            }
+            "ico" => {
+                if rgba.width() > 256 || rgba.height() > 256 {
+                    let resized = image::imageops::resize(
+                        rgba,
+                        rgba.width().min(256),
+                        rgba.height().min(256),
+                        FilterType::Lanczos3,
+                    );
+                    resized.save_with_format(&tmp_path, ImageFormat::Ico)?;
+                } else {
+                    rgba.save_with_format(&tmp_path, ImageFormat::Ico)?;
+                }
+            }
+            "qoi" => {
+                rgba.save_with_format(&tmp_path, ImageFormat::Qoi)?;
+            }
+            "tga" => {
+                rgba.save_with_format(&tmp_path, ImageFormat::Tga)?;
+            }
+            _ => {
+                rgba.save_with_format(&tmp_path, ImageFormat::Png)?;
+            }
         }
-        "bmp" => {
-            dyn_img.to_rgb8().save_with_format(path, ImageFormat::Bmp)?;
-        }
-        "webp" => {
-            dyn_img.save_with_format(path, ImageFormat::WebP)?;
-        }
-        "tif" | "tiff" => {
-            dyn_img.save_with_format(path, ImageFormat::Tiff)?;
-        }
-        "ico" => {
-            let resized = if rgba.width() > 256 || rgba.height() > 256 {
-                dyn_img.resize(256, 256, FilterType::Lanczos3)
-            } else {
-                dyn_img
-            };
-            resized.save_with_format(path, ImageFormat::Ico)?;
-        }
-        "qoi" => {
-            dyn_img.save_with_format(path, ImageFormat::Qoi)?;
-        }
-        "tga" => {
-            dyn_img.save_with_format(path, ImageFormat::Tga)?;
-        }
-        _ => {
-            dyn_img.save_with_format(path, ImageFormat::Png)?;
-        }
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
     }
     Ok(())
 }
@@ -1603,11 +1679,23 @@ mod tests {
     fn test_can_overwrite_format() {
         assert!(super::can_overwrite_format(Path::new("a.png")));
         assert!(super::can_overwrite_format(Path::new("photo.JPG")));
-        assert!(super::can_overwrite_format(Path::new("pic.webp")));
+        assert!(!super::can_overwrite_format(Path::new("pic.webp")));
         assert!(!super::can_overwrite_format(Path::new("icon.svg")));
         assert!(!super::can_overwrite_format(Path::new("anim.gif")));
         assert!(!super::can_overwrite_format(Path::new("raw.dng")));
         assert!(!super::can_overwrite_format(Path::new("photo.heic")));
+    }
+
+    #[test]
+    fn test_ensure_save_extension() {
+        assert_eq!(
+            super::ensure_save_extension(PathBuf::from("output")),
+            PathBuf::from("output.png")
+        );
+        assert_eq!(
+            super::ensure_save_extension(PathBuf::from("photo.jpg")),
+            PathBuf::from("photo.jpg")
+        );
     }
 
     #[test]

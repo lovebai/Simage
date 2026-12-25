@@ -332,13 +332,12 @@ impl ImageLibrary {
             if desc { ord.reverse() } else { ord }
         });
 
-        self.current_dir = Some(dir.to_path_buf());
-        self.files = keyed.into_iter().map(|(p, _, _)| p).collect();
-
-        if self.files.is_empty() {
-            self.current_index = None;
+        if keyed.is_empty() {
             return None;
         }
+
+        self.current_dir = Some(dir.to_path_buf());
+        self.files = keyed.into_iter().map(|(p, _, _)| p).collect();
 
         // All entries are in the same directory; match by filename in O(N) without O(N) canonicalize syscalls
         let index = if let Some(target) = target_file {
