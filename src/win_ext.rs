@@ -79,7 +79,8 @@ mod imp {
     };
     use windows::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
     use windows::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED, CoInitializeEx,
+        CoUninitialize,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -815,7 +816,8 @@ mod imp {
         let wide_class: Vec<u16> = "SystemFileAssociations\\image\0".encode_utf16().collect();
 
         unsafe {
-            let co_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let co_init =
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
             let mut sei = SHELLEXECUTEINFOW {
                 cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
                 fMask: SEE_MASK_CLASSNAME | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -965,22 +967,45 @@ mod imp {
         }
     }
 
-    /// Print an image file using the native Windows Photo Printing Wizard, falling back to
-    /// Win32 `PrintDlgW` + GDI if the wizard COM server is unavailable.
-    /// Must be called from a non-UI thread (spawns a clean STA thread for COM/OLE).
+    /// Entry point for the isolated `simage --print-file <path> [doc_name]` helper process.
+    /// Running `photowiz.dll` (and v4 XPS drivers like Microsoft Print to PDF) in a dedicated
+    /// process without GPUI / Direct3D prevents COM/modal-dialog deadlocks in the main viewer.
+    pub fn run_print_helper(path: &Path, doc_name: &str) -> Result<()> {
+        if open_windows_print_photos_wizard(path).is_ok() {
+            return Ok(());
+        }
+        let img = image::open(path)?.into_rgba8();
+        let _ = print_rgba_via_gdi_dialog(img.width(), img.height(), img.as_raw(), doc_name)?;
+        Ok(())
+    }
+
+    /// Print an image file by spawning an isolated `simage --print-file` helper process so
+    /// `photowiz.dll` and v4 XPS drivers (such as Microsoft Print to PDF) never deadlock with
+    /// Simage's GPUI window or COM apartments.
     pub fn print_image_file(
         path: &Path,
         doc_name: &str,
         fallback_rgba: Option<(u32, u32, Vec<u8>)>,
     ) -> Result<bool> {
-        let path_owned = path.to_path_buf();
-        let doc_owned = doc_name.to_string();
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let clean = crate::library::clean_display_path(&canonical);
 
-        std::thread::spawn(move || -> Result<bool> {
-            if open_windows_print_photos_wizard(&path_owned).is_ok() {
+        if let Ok(exe) = std::env::current_exe() {
+            if Command::new(exe)
+                .arg("--print-file")
+                .arg(&clean)
+                .arg(doc_name)
+                .spawn()
+                .is_ok()
+            {
                 return Ok(true);
             }
+        }
 
+        // Last-resort in-process fallback if spawning the helper process failed
+        let path_owned = canonical;
+        let doc_owned = doc_name.to_string();
+        std::thread::spawn(move || -> Result<bool> {
             let (w, h, rgba) = if let Some(buf) = fallback_rgba {
                 buf
             } else {
@@ -1039,6 +1064,9 @@ mod imp {
     }
     pub fn set_desktop_wallpaper(_path: &std::path::Path) -> Result<()> {
         Ok(())
+    }
+    pub fn run_print_helper(_path: &std::path::Path, _doc_name: &str) -> Result<()> {
+        Err(anyhow::anyhow!("Printing is only implemented on Windows"))
     }
     pub fn print_image_file(
         _path: &std::path::Path,
@@ -1133,6 +1161,10 @@ pub fn extract_shell_thumbnail_bgra(path: &std::path::Path, max_dim: u32) -> Opt
 
 pub fn set_desktop_wallpaper(path: &std::path::Path) -> Result<()> {
     imp::set_desktop_wallpaper(path)
+}
+
+pub fn run_print_helper(path: &std::path::Path, doc_name: &str) -> Result<()> {
+    imp::run_print_helper(path, doc_name)
 }
 
 pub fn print_image_file(

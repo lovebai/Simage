@@ -36,6 +36,22 @@ fn main() {
             let _ = win_ext::unregister_windows_integration();
             return;
         }
+        if flag == "--print-file" {
+            if let Some(file_arg) = std::env::args_os().nth(2) {
+                let path = PathBuf::from(file_arg);
+                let doc_name = std::env::args_os()
+                    .nth(3)
+                    .and_then(|s| s.into_string().ok())
+                    .unwrap_or_else(|| {
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Simage")
+                            .to_string()
+                    });
+                let _ = win_ext::run_print_helper(&path, &doc_name);
+            }
+            return;
+        }
     }
 
     let initial_path = arg1.map(PathBuf::from);
