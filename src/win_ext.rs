@@ -69,7 +69,7 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::process::Command;
-    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, POINTL, RECT, SIZE, WPARAM};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, RECT, SIZE, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
@@ -79,8 +79,7 @@ mod imp {
     };
     use windows::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
     use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        CoTaskMemFree, CoUninitialize, IDataObject,
+        COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -90,28 +89,26 @@ mod imp {
         GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HEAP_FLAGS,
         HeapCompact, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
     };
-    use windows::Win32::System::Ole::{
-        DROPEFFECT_COPY, IDropTarget, OleInitialize, OleUninitialize,
-    };
-    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use windows::Win32::System::Threading::GetCurrentProcess;
     use windows::Win32::UI::Controls::Dialogs::{
         PD_NOPAGENUMS, PD_NOSELECTION, PD_RETURNDC, PRINTDLGW, PrintDlgW,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::Shell::{
-        IShellFolder, IShellItemImageFactory, SHBindToParent, SHCreateItemFromParsingName,
-        SHParseDisplayName, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+        IShellItemImageFactory, SEE_MASK_CLASSNAME, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
+        SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+        ShellExecuteExW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HTCAPTION, HWND_NOTOPMOST,
         HWND_TOPMOST, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsZoomed, LR_DEFAULTSIZE, LR_SHARED,
         LoadImageW, SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SW_RESTORE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, WM_NCLBUTTONDOWN,
-        WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+        SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+        WM_NCLBUTTONDOWN, WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+        WS_THICKFRAME,
     };
-    use windows_core::{BOOL, GUID, PCWSTR};
+    use windows_core::{BOOL, PCWSTR};
 
     struct ComGuard {
         initialized: bool,
@@ -803,66 +800,37 @@ mod imp {
         Ok(())
     }
 
-    /// Open the native Windows Photo Printing Wizard (`photowiz.dll`) for `path`.
+    /// Open the native Windows Print Pictures wizard (`SystemFileAssociations\image\shell\print`)
+    /// via `ShellExecuteExW` with `SEE_MASK_CLASSNAME | SEE_MASK_NOASYNC`.
+    /// Using `SEE_MASK_CLASSNAME` bypasses custom file-extension ProgIDs (such as Simage itself),
+    /// and `SEE_MASK_NOASYNC` keeps the STA apartment alive until the wizard finishes.
     fn open_windows_print_photos_wizard(path: &Path) -> Result<()> {
-        const CLSID_PRINT_PHOTOS_DROP_TARGET: GUID =
-            GUID::from_u128(0x60fd46de_f830_4894_a628_6fa81bc0190d);
-
-        let clean = crate::library::clean_display_path(path);
-        let wide: Vec<u16> = std::ffi::OsStr::new(&clean)
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let clean = crate::library::clean_display_path(&canonical);
+        let wide_file: Vec<u16> = std::ffi::OsStr::new(&clean)
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
+        let wide_verb: Vec<u16> = "print\0".encode_utf16().collect();
+        let wide_class: Vec<u16> = "SystemFileAssociations\\image\0".encode_utf16().collect();
 
         unsafe {
-            let ole_init = OleInitialize(None).is_ok();
-            let result = (|| -> Result<()> {
-                let mut pidl = std::ptr::null_mut();
-                SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None)?;
-                if pidl.is_null() {
-                    return Err(anyhow!("SHParseDisplayName returned null PIDL"));
-                }
-
-                let bind_res = (|| -> Result<()> {
-                    let mut child_pidl = std::ptr::null_mut();
-                    let folder: IShellFolder = SHBindToParent(pidl, Some(&mut child_pidl))?;
-                    if child_pidl.is_null() {
-                        return Err(anyhow!("SHBindToParent returned null child PIDL"));
-                    }
-                    let child_slice = [child_pidl as *const _];
-                    let data_object: IDataObject =
-                        folder.GetUIObjectOf(HWND::default(), &child_slice, None)?;
-
-                    let drop_target: IDropTarget = CoCreateInstance(
-                        &CLSID_PRINT_PHOTOS_DROP_TARGET,
-                        None,
-                        CLSCTX_INPROC_SERVER,
-                    )?;
-                    let mut effect = DROPEFFECT_COPY;
-                    drop_target.DragEnter(
-                        &data_object,
-                        MODIFIERKEYS_FLAGS(1),
-                        POINTL { x: 0, y: 0 },
-                        &mut effect,
-                    )?;
-                    let mut drop_effect = DROPEFFECT_COPY;
-                    drop_target.Drop(
-                        &data_object,
-                        MODIFIERKEYS_FLAGS(1),
-                        POINTL { x: 0, y: 0 },
-                        &mut drop_effect,
-                    )?;
-                    Ok(())
-                })();
-
-                CoTaskMemFree(Some(pidl.cast()));
-                bind_res
-            })();
-
-            if ole_init {
-                OleUninitialize();
+            let co_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let mut sei = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_CLASSNAME | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+                lpVerb: PCWSTR(wide_verb.as_ptr()),
+                lpFile: PCWSTR(wide_file.as_ptr()),
+                lpClass: PCWSTR(wide_class.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            let res = ShellExecuteExW(&mut sei);
+            if co_init {
+                CoUninitialize();
             }
-            result
+            res?;
+            Ok(())
         }
     }
 
