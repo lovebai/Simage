@@ -568,7 +568,7 @@ pub fn tr(lang: Language) -> Strings {
             settings_update_failed: "Update check failed",
             settings_copied_url: "Copied repository URL",
 
-            welcome_subtitle: "GPU-accelerated image viewer inspired by ImageGlass.\nDrop an image or folder here. Supports SVG, RAW, AVIF, HEIC & animated GIF.",
+            welcome_subtitle: "GPU-accelerated image viewer inspired by ImageGlass.\nDrop an image or folder here. Supports SVG, RAW, AVIF, HEIC & animated GIF/WebP.",
             welcome_open_image: "Open Image (Ctrl+O)",
             welcome_open_folder: "Open Folder",
             welcome_hint_1: "← / → / Space: Navigate  •  Scroll / + / −: Zoom  •  Drag: Pan",

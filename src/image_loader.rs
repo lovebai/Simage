@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result, anyhow};
 use gpui::RenderImage;
 use image::{
     AnimationDecoder, Delay, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader,
-    RgbaImage, codecs::gif::GifDecoder, imageops::FilterType,
+    RgbaImage, codecs::gif::GifDecoder, codecs::webp::WebPDecoder, imageops::FilterType,
 };
 use smallvec::SmallVec;
 use std::collections::{HashMap, VecDeque};
@@ -449,7 +449,7 @@ pub fn decode_image_for_display(path: &Path) -> Result<DecodedImage> {
     decode_image_file(path).map(|img| img.downscale_for_display(DISPLAY_PROXY_MAX_DIM))
 }
 
-/// Decode an image file (standard raster, animated GIF, SVG/SVGZ, Camera RAW, AVIF, HEIC/HEIF).
+/// Decode an image file (standard raster, animated GIF/WebP, SVG/SVGZ, Camera RAW, AVIF, HEIC/HEIF).
 pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     let ext = file_ext_lower(path);
 
@@ -540,7 +540,7 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
         return Err(anyhow!("Failed to decode RAW file: {}", path.display()));
     }
 
-    // 4. Standard `image` crate decoding (including animated GIF + EXIF orientation)
+    // 4. Standard `image` crate decoding (including animated GIF/WebP + EXIF orientation)
     match decode_standard_image(path) {
         Ok(decoded) => Ok(decoded),
         Err(std_err) => {
@@ -553,11 +553,11 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     }
 }
 
-/// Maximum total uncompressed BGRA byte budget for multi-frame animated GIFs.
+/// Maximum total uncompressed BGRA byte budget for multi-frame animations (GIF / animated WebP).
 /// Oversized animations are scaled proportionally per-frame to avoid multi-hundred-MB RAM spikes.
-const ANIMATED_GIF_MAX_BYTES: usize = 48 * 1024 * 1024;
+const ANIMATED_IMAGE_MAX_BYTES: usize = 48 * 1024 * 1024;
 
-fn compute_gif_target_size(width: u32, height: u32, frame_count: usize) -> (u32, u32, bool) {
+fn compute_animation_target_size(width: u32, height: u32, frame_count: usize) -> (u32, u32, bool) {
     if frame_count <= 1 || width == 0 || height == 0 {
         return (width, height, false);
     }
@@ -565,15 +565,85 @@ fn compute_gif_target_size(width: u32, height: u32, frame_count: usize) -> (u32,
         .saturating_mul(height as usize)
         .saturating_mul(4)
         .saturating_mul(frame_count);
-    if total <= ANIMATED_GIF_MAX_BYTES {
+    if total <= ANIMATED_IMAGE_MAX_BYTES {
         return (width, height, false);
     }
-    let scale = (ANIMATED_GIF_MAX_BYTES as f64 / total as f64)
+    let scale = (ANIMATED_IMAGE_MAX_BYTES as f64 / total as f64)
         .sqrt()
         .clamp(0.1, 1.0);
     let tw = ((width as f64 * scale).round() as u32).clamp(64, width);
     let th = ((height as f64 * scale).round() as u32).clamp(64, height);
     (tw, th, tw < width || th < height)
+}
+
+fn build_animated_decoded_image(
+    raw_frames: Vec<Frame>,
+    format_name: String,
+    orientation: image::metadata::Orientation,
+) -> Option<DecodedImage> {
+    if raw_frames.is_empty() {
+        return None;
+    }
+
+    let first_buf = raw_frames[0].buffer();
+    let (orig_w, orig_h) = (first_buf.width(), first_buf.height());
+    let (width, height) = if matches!(
+        orientation,
+        image::metadata::Orientation::Rotate90
+            | image::metadata::Orientation::Rotate270
+            | image::metadata::Orientation::Rotate90FlipH
+            | image::metadata::Orientation::Rotate270FlipH
+    ) {
+        (orig_h, orig_w)
+    } else {
+        (orig_w, orig_h)
+    };
+
+    let frame_count = raw_frames.len();
+    let (target_w, target_h, is_proxy) = compute_animation_target_size(width, height, frame_count);
+
+    let mut bgra_frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(frame_count);
+    for f in raw_frames {
+        let delay = f.delay();
+        let delay = if delay.numer_denom_ms().0 == 0 {
+            Delay::from_numer_denom_ms(100, 1)
+        } else {
+            delay
+        };
+        let mut buf = f.into_buffer();
+        if orientation != image::metadata::Orientation::NoTransforms {
+            let mut dyn_img = DynamicImage::ImageRgba8(buf);
+            dyn_img.apply_orientation(orientation);
+            buf = dyn_img.into_rgba8();
+        }
+        if is_proxy {
+            buf = DynamicImage::ImageRgba8(buf)
+                .resize_exact(target_w, target_h, FilterType::Triangle)
+                .into_rgba8();
+        }
+        rgba_to_bgra_in_place(&mut buf);
+        bgra_frames.push(Frame::from_parts(buf, 0, 0, delay));
+    }
+
+    let render_image = Arc::new(RenderImage::new(bgra_frames));
+    Some(DecodedImage {
+        info: ImageInfo {
+            width,
+            height,
+            format_name,
+            color_type: if frame_count > 1 {
+                "RGBA8 (Animated)".to_string()
+            } else {
+                "RGBA8".to_string()
+            },
+            frame_count,
+            backdrop_hint: BackdropHint::Auto,
+        },
+        render_width: target_w,
+        render_height: target_h,
+        is_proxy,
+        render_image,
+    })
 }
 
 fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
@@ -597,52 +667,34 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
         if let Ok(file) = File::open(path) {
             if let Ok(decoder) = GifDecoder::new(BufReader::new(file)) {
                 if let Ok(gif_frames) = decoder.into_frames().collect_frames() {
-                    if !gif_frames.is_empty() {
-                        let first_buf = gif_frames[0].buffer();
-                        let width = first_buf.width();
-                        let height = first_buf.height();
-                        let frame_count = gif_frames.len();
-                        let (target_w, target_h, is_proxy) =
-                            compute_gif_target_size(width, height, frame_count);
+                    if let Some(decoded) = build_animated_decoded_image(
+                        gif_frames,
+                        format_name.clone(),
+                        image::metadata::Orientation::NoTransforms,
+                    ) {
+                        return Ok(decoded);
+                    }
+                }
+            }
+        }
+    }
 
-                        let mut bgra_frames: SmallVec<[Frame; 1]> =
-                            SmallVec::with_capacity(frame_count);
-                        for f in gif_frames {
-                            let delay = f.delay();
-                            let delay = if delay.numer_denom_ms().0 == 0 {
-                                Delay::from_numer_denom_ms(100, 1)
-                            } else {
-                                delay
-                            };
-                            let mut buf = f.into_buffer();
-                            if is_proxy {
-                                buf = DynamicImage::ImageRgba8(buf)
-                                    .resize_exact(target_w, target_h, FilterType::Triangle)
-                                    .into_rgba8();
-                            }
-                            rgba_to_bgra_in_place(&mut buf);
-                            bgra_frames.push(Frame::from_parts(buf, 0, 0, delay));
+    // Animated WebP path
+    if format == Some(ImageFormat::WebP) {
+        if let Ok(file) = File::open(path) {
+            if let Ok(mut decoder) = WebPDecoder::new(BufReader::new(file)) {
+                if decoder.has_animation() {
+                    let orientation = decoder
+                        .orientation()
+                        .unwrap_or(image::metadata::Orientation::NoTransforms);
+                    if let Ok(webp_frames) = decoder.into_frames().collect_frames() {
+                        if let Some(decoded) = build_animated_decoded_image(
+                            webp_frames,
+                            format_name.clone(),
+                            orientation,
+                        ) {
+                            return Ok(decoded);
                         }
-
-                        let render_image = Arc::new(RenderImage::new(bgra_frames));
-                        return Ok(DecodedImage {
-                            info: ImageInfo {
-                                width,
-                                height,
-                                format_name,
-                                color_type: if frame_count > 1 {
-                                    "RGBA8 (Animated)".to_string()
-                                } else {
-                                    "RGBA8".to_string()
-                                },
-                                frame_count,
-                                backdrop_hint: BackdropHint::Auto,
-                            },
-                            render_width: target_w,
-                            render_height: target_h,
-                            is_proxy,
-                            render_image,
-                        });
                     }
                 }
             }
@@ -1385,16 +1437,148 @@ mod tests {
     }
 
     #[test]
-    fn test_animated_gif_frame_budget() {
-        let (w, h, scaled) = super::compute_gif_target_size(400, 300, 20);
+    fn test_animated_image_frame_budget() {
+        let (w, h, scaled) = super::compute_animation_target_size(400, 300, 20);
         assert!(!scaled);
         assert_eq!((w, h), (400, 300));
 
         // 200 frames of 1000x1000 would be 800 MB; must be scaled under budget
-        let (sw, sh, is_scaled) = super::compute_gif_target_size(1000, 1000, 200);
+        let (sw, sh, is_scaled) = super::compute_animation_target_size(1000, 1000, 200);
         assert!(is_scaled);
         assert!(sw < 1000 && sh < 1000);
-        assert!((sw as usize) * (sh as usize) * 4 * 200 <= super::ANIMATED_GIF_MAX_BYTES + 2 * 1024 * 1024);
+        assert!(
+            (sw as usize) * (sh as usize) * 4 * 200
+                <= super::ANIMATED_IMAGE_MAX_BYTES + 2 * 1024 * 1024
+        );
+    }
+
+    /// Helper: build a valid lossless animated WebP byte stream from `(RgbaImage, duration_ms)` frames.
+    fn build_test_animated_webp(frames: &[(RgbaImage, u32)]) -> Vec<u8> {
+        let width = frames[0].0.width();
+        let height = frames[0].0.height();
+        let mut body = Vec::new();
+
+        // VP8X chunk (10 bytes payload): flags = Animation (0x02) | Alpha (0x10)
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&10u32.to_le_bytes());
+        body.push(0x12); // Alpha + Animation
+        body.extend_from_slice(&[0u8; 3]);
+        let w_m1 = (width - 1).to_le_bytes();
+        let h_m1 = (height - 1).to_le_bytes();
+        body.extend_from_slice(&w_m1[..3]);
+        body.extend_from_slice(&h_m1[..3]);
+
+        // ANIM chunk (6 bytes payload): BGRA background + loop_count (0 = infinite)
+        body.extend_from_slice(b"ANIM");
+        body.extend_from_slice(&6u32.to_le_bytes());
+        body.extend_from_slice(&[0u8; 4]);
+        body.extend_from_slice(&0u16.to_le_bytes());
+
+        // ANMF chunks
+        for (img, duration_ms) in frames {
+            let mut single_webp = Vec::new();
+            image::codecs::webp::WebPEncoder::new_lossless(&mut single_webp)
+                .encode(
+                    img.as_raw(),
+                    img.width(),
+                    img.height(),
+                    image::ExtendedColorType::Rgba8,
+                )
+                .expect("encode lossless webp frame");
+            // Single lossless WebP starts with "RIFF" (4) + size (4) + "WEBP" (4) + "VP8L" chunk
+            assert_eq!(&single_webp[0..4], b"RIFF");
+            assert_eq!(&single_webp[8..12], b"WEBP");
+            let vp8l_chunk = &single_webp[12..];
+
+            let mut anmf_payload = Vec::new();
+            anmf_payload.extend_from_slice(&[0u8; 3]); // frame_x / 2 = 0
+            anmf_payload.extend_from_slice(&[0u8; 3]); // frame_y / 2 = 0
+            let fw_m1 = (img.width() - 1).to_le_bytes();
+            let fh_m1 = (img.height() - 1).to_le_bytes();
+            anmf_payload.extend_from_slice(&fw_m1[..3]);
+            anmf_payload.extend_from_slice(&fh_m1[..3]);
+            let dur = duration_ms.to_le_bytes();
+            anmf_payload.extend_from_slice(&dur[..3]);
+            anmf_payload.push(0x03); // no alpha blend + dispose to background
+            anmf_payload.extend_from_slice(vp8l_chunk);
+
+            body.extend_from_slice(b"ANMF");
+            body.extend_from_slice(&(anmf_payload.len() as u32).to_le_bytes());
+            body.extend_from_slice(&anmf_payload);
+            if anmf_payload.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(b"WEBP");
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn test_decode_animated_webp() {
+        let f0 = RgbaImage::from_pixel(4, 2, image::Rgba([255, 0, 0, 255]));
+        let f1 = RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 255, 255]));
+        let webp_bytes = build_test_animated_webp(&[(f0, 80), (f1, 0)]);
+
+        let tmp_path = std::env::temp_dir().join(format!(
+            "simage_test_anim_{}.webp",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, &webp_bytes).expect("write test animated webp");
+
+        let decoded = decode_image_for_display(&tmp_path).expect("decode animated webp");
+        let _ = std::fs::remove_file(&tmp_path);
+
+        assert_eq!(decoded.info.format_name, "WEBP");
+        assert_eq!(decoded.info.width, 4);
+        assert_eq!(decoded.info.height, 2);
+        assert_eq!(decoded.info.frame_count, 2);
+        assert_eq!(decoded.info.color_type, "RGBA8 (Animated)");
+        assert_eq!(decoded.render_image.frame_count(), 2);
+        assert_eq!(decoded.render_image.delay(0).numer_denom_ms(), (80, 1));
+        // 0ms delay is normalized to 100ms
+        assert_eq!(decoded.render_image.delay(1).numer_denom_ms(), (100, 1));
+
+        // Verify BGRA pixel values on both frames
+        assert_eq!(
+            sample_bgra_pixel(&decoded.render_image, 0, 0),
+            Some([255, 0, 0, 255])
+        );
+        let f1_bytes = decoded.render_image.as_bytes(1).expect("frame 1 bytes");
+        assert_eq!(&f1_bytes[0..4], &[255, 0, 0, 255]); // BGRA for RGBA [0, 0, 255, 255]
+
+        // Transforming an animated WebP preserves all frames
+        let mut t = ImageTransform::default();
+        t.rotate_right();
+        let (rotated, rw, rh) = decoded.with_transform(t);
+        assert_eq!((rw, rh), (2, 4));
+        assert_eq!(rotated.frame_count(), 2);
+    }
+
+    #[test]
+    fn test_decode_static_webp() {
+        let img = RgbaImage::from_pixel(4, 2, image::Rgba([0, 255, 0, 255]));
+        let tmp_path = std::env::temp_dir().join(format!(
+            "simage_test_static_{}.webp",
+            std::process::id()
+        ));
+        save_rgba_to_path(&img, &tmp_path).expect("save static webp");
+
+        let decoded = decode_image_for_display(&tmp_path).expect("decode static webp");
+        let _ = std::fs::remove_file(&tmp_path);
+
+        assert_eq!(decoded.info.format_name, "WEBP");
+        assert_eq!(decoded.info.frame_count, 1);
+        assert_ne!(decoded.info.color_type, "RGBA8 (Animated)");
+        assert_eq!(decoded.render_image.frame_count(), 1);
+        assert_eq!(
+            sample_bgra_pixel(&decoded.render_image, 0, 0),
+            Some([0, 255, 0, 255])
+        );
     }
 
     #[test]

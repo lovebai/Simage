@@ -524,7 +524,7 @@ impl ImageViewer {
             self.show_toast(msg, cx);
             return;
         }
-        if !can_overwrite_format(&current.path) {
+        if !can_overwrite_format(&current.path) || current.decoded.info.frame_count > 1 {
             let msg = self.s().toast_save_unsupported_format;
             self.show_toast(msg, cx);
             return;
@@ -548,7 +548,7 @@ impl ImageViewer {
             return;
         };
         let target_path = current.path.clone();
-        if !can_overwrite_format(&target_path) {
+        if !can_overwrite_format(&target_path) || current.decoded.info.frame_count > 1 {
             let msg = self.s().toast_save_unsupported_format;
             self.show_toast(msg, cx);
             return;
