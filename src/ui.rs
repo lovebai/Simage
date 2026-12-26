@@ -1668,6 +1668,145 @@ fn render_info_panel(
                             .when_some(exif.date_taken, |e, v| {
                                 e.child(info_row(s.exif_date, v, theme))
                             })
+                            .when_some(exif.gps, |e, gps| {
+                                let coords = gps.formatted_coords();
+                                let map_url = gps.map_url();
+                                e.child(info_row(s.exif_gps, coords, theme)).child(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .pb(px(2.0))
+                                        .child(
+                                            div()
+                                                .id("info-open-gps-map")
+                                                .text_xs()
+                                                .text_color(theme.accent)
+                                                .cursor(CursorStyle::PointingHand)
+                                                .on_click(move |_, _, _| {
+                                                    crate::win_ext::open_url_in_browser(&map_url);
+                                                })
+                                                .child(s.exif_open_map),
+                                        ),
+                                )
+                            })
+                            .when_some(exif.ai, |e, ai| {
+                                let copy_text = ai.full_copy_text();
+                                let toast_msg = s.toast_copied_prompt;
+                                e.child(div().h(px(1.0)).my(px(6.0)).bg(theme.border))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .justify_between()
+                                            .items_center()
+                                            .pb(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(theme.text)
+                                                    .child(s.ai_title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("info-copy-ai-prompt")
+                                                    .text_xs()
+                                                    .text_color(theme.accent)
+                                                    .cursor(CursorStyle::PointingHand)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui::ClipboardItem::new_string(
+                                                                copy_text.clone(),
+                                                            ),
+                                                        );
+                                                        this.show_toast(toast_msg, cx);
+                                                    }))
+                                                    .child(s.ai_copy_prompt),
+                                            ),
+                                    )
+                                    .child(info_row(s.ai_source, ai.source, theme))
+                                    .when_some(ai.prompt, |el2, p| {
+                                        el2.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .pt(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.text_muted)
+                                                        .child(s.ai_prompt),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .p(px(6.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(theme.surface)
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .text_xs()
+                                                        .text_color(theme.text)
+                                                        .child(p),
+                                                ),
+                                        )
+                                    })
+                                    .when_some(ai.negative_prompt, |el2, neg| {
+                                        el2.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .pt(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.text_muted)
+                                                        .child(s.ai_negative_prompt),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .p(px(6.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(theme.surface)
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .text_xs()
+                                                        .text_color(theme.text_muted)
+                                                        .child(neg),
+                                                ),
+                                        )
+                                    })
+                                    .when_some(ai.params, |el2, params| {
+                                        el2.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .pt(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.text_muted)
+                                                        .child(s.ai_params),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .p(px(6.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(theme.surface)
+                                                        .border_1()
+                                                        .border_color(theme.border)
+                                                        .text_xs()
+                                                        .text_color(theme.text_muted)
+                                                        .child(params),
+                                                ),
+                                        )
+                                    })
+                            })
                     })
                     .child(div().h(px(1.0)).my(px(6.0)).bg(theme.border))
                     .child(
