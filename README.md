@@ -8,7 +8,7 @@
   <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/github/v/release/lovebai/Simage?style=flat-square&color=2563eb" alt="GitHub Release" /></a>
   <a href="https://github.com/lovebai/Simage/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/lovebai/Simage/release.yml?style=flat-square" alt="Build Status" /></a>
   <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
-  <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078d4?style=flat-square" alt="Windows x64 & ARM64" /></a>
+  <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078d4?style=flat-square" alt="Windows, macOS & Linux" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 License" /></a>
 </p>
 
@@ -16,7 +16,7 @@
   <b>English</b> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-**Simage** *(short for **See Image**)* is a fast, modern, GPU-accelerated image viewer for Windows (**x64 & native ARM64**) built with **Rust + GPUI 0.3**. Supports wide format decoding (AVIF, JPEG XL, HEIC/HEIF, SVG, RAW, animated GIF/WebP), EXIF/GPS/AI prompt inspection, light editing & batch conversion, WYSIWYG multi-page printing, true frameless mode, and an integrated dark/light UI out of the box.
+**Simage** *(short for **See Image**)* is a fast, modern, GPU-accelerated cross-platform image viewer for **Windows (x64 & ARM64), macOS (ARM64 & x64), and Linux (x64)** built with **Rust + GPUI 0.3**. Supports wide format decoding (AVIF, JPEG XL, HEIC/HEIF, SVG, RAW, animated GIF/WebP), EXIF/GPS/AI prompt inspection, light editing & batch conversion, WYSIWYG multi-page printing, and an integrated dark/light UI out of the box.
 
 ---
 
@@ -129,7 +129,7 @@ cargo +stable-x86_64-pc-windows-gnu test
 
 ## Automated Releases (GitHub Actions)
 
-Pushing a version tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) across a Windows matrix (`windows-latest` for **x64** and `windows-11-arm` for native **ARM64**) to build portable ZIPs, Inno Setup installers (with bundled `libheif` codec DLLs), and `SHA256SUMS.txt`, publish a GitHub Release, and auto-update `bucket/simage.json`:
+Pushing a version tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) across a full cross-platform matrix (**Windows x64 & ARM64**, **macOS Apple Silicon & Intel**, **Linux x64**) to build installers (`.exe`, `.dmg`, `.deb`), portable archives (`.zip`, `.tar.gz`), and `SHA256SUMS.txt`, publish a GitHub Release, and auto-update `bucket/simage.json`:
 
 ```bash
 git tag v0.3.6

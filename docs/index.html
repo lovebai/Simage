@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Simage — 极速、低占用的 Windows 原生 GPU 看图工具</title>
-  <meta name="description" content="Simage 是一款基于 Rust 与 GPUI 0.3 构建的现代 Windows GPU 加速看图软件。支持 40+ 图像、动态 GIF / WebP 与相机 RAW 格式，具备极低内存占用、无边框沉浸模式、可拖动裁剪、实时取色与原生图片打印，原生支持 Windows x64 与 ARM64。" />
-  <meta property="og:title" content="Simage — Fast, Low-Memory GPU Image Viewer for Windows" />
-  <meta property="og:description" content="Built with Rust & GPUI 0.3. Supports PNG, animated GIF & WebP, SVG, AVIF, HEIC, Camera RAW, and native printing with ultra-low memory footprint on Windows x64 & ARM64." />
+  <title>Simage (See Image) — 极速、低占用的跨平台 GPU 看图工具</title>
+  <meta name="description" content="Simage（取自 See Image）是一款基于 Rust 与 GPUI 0.3 构建的现代跨平台 GPU 加速看图软件，支持 Windows (x64/ARM64)、macOS 与 Linux。支持 AVIF、JPEG XL、HEIC、SVG、动态 GIF / WebP 与相机 RAW，内置 AI 绘图参数解析、EXIF GPS、轻量调色、批量转换与所见即所得多页打印预览。" />
+  <meta property="og:title" content="Simage (See Image) — Fast, Low-Memory Cross-Platform GPU Image Viewer" />
+  <meta property="og:description" content="Built with Rust & GPUI 0.3 for Windows, macOS & Linux. Supports AVIF, JPEG XL, HEIC, SVG, animated GIF & WebP, Camera RAW, AI prompt metadata, batch convert & WYSIWYG printing." />
   <meta property="og:image" content="assets/screenshot-main.png" />
   <link rel="icon" type="image/svg+xml" href="assets/simage.svg" />
   <link rel="alternate icon" type="image/png" href="assets/simage.png" />
@@ -58,17 +58,17 @@
       <div class="container hero-content">
         <a href="https://github.com/lovebai/Simage/releases" target="_blank" rel="noopener" class="pill-badge">
           <span class="pill-dot"></span>
-          <span id="hero-badge-text" data-i18n="hero.badge">最新版本 · 原生支持 Windows x64 &amp; ARM64</span>
+          <span id="hero-badge-text" data-i18n="hero.badge">最新版本 · 跨平台支持 Windows / macOS / Linux</span>
           <span aria-hidden="true">→</span>
         </a>
 
         <h1 class="hero-title" data-i18n-html="hero.title">
-          极速、轻盈的<br />
-          <span class="gradient-text">Windows 原生 GPU 看图工具</span>
+          Simage (See Image)<br />
+          <span class="gradient-text">极速、轻盈的跨平台 GPU 看图工具</span>
         </h1>
 
         <p class="hero-subtitle" data-i18n="hero.subtitle">
-          基于 Rust 与 GPUI 0.3 打造，兼具秒开响应与极低内存占用。开箱支持 AVIF、HEIC、SVG、动态 GIF / WebP 与主流相机 RAW，提供无边框沉浸看图、可拖动裁剪、实时取色与原生图片打印体验。
+          基于 Rust 与 GPUI 0.3 打造，支持 Windows (x64/ARM64)、macOS 与 Linux。开箱支持 AVIF、JPEG XL、HEIC、SVG、GIF / WebP 动图与相机 RAW，内置 AI 绘图参数解析、轻量调色、批量格式转换与所见即所得多页打印预览。
         </p>
 
         <div class="hero-cta">
@@ -81,7 +81,7 @@
             <span data-i18n="hero.downloadX64">下载 Windows 安装包 (x64)</span>
           </a>
           <a id="btn-download-arm64" href="#download" class="btn btn-secondary">
-            <span data-i18n="hero.downloadArm64">ARM64 原生版 / 便携版</span>
+            <span data-i18n="hero.downloadArm64">ARM64 / macOS / Linux</span>
           </a>
         </div>
 
@@ -111,19 +111,19 @@
       <div class="container stats-grid">
         <div class="stat-item">
           <div class="stat-value">Rust + GPUI</div>
-          <div class="stat-label" data-i18n="stats.engine">原生 Direct3D GPU 硬件加速</div>
+          <div class="stat-label" data-i18n="stats.engine">Direct3D / Metal / Vulkan 硬件加速</div>
         </div>
         <div class="stat-item">
           <div class="stat-value">40+</div>
-          <div class="stat-label" data-i18n="stats.formats">图像、动图、矢量与相机 RAW 格式</div>
+          <div class="stat-label" data-i18n="stats.formats">图像、动图、JXL/AVIF 与相机 RAW</div>
         </div>
         <div class="stat-item">
-          <div class="stat-value" data-i18n="stats.memVal">极低内存</div>
-          <div class="stat-label" data-i18n="stats.memDesc">视口代理图 + mimalloc + 自动回收</div>
+          <div class="stat-value" data-i18n="stats.memVal">SIMD 极低内存</div>
+          <div class="stat-label" data-i18n="stats.memDesc">fast_image_resize + 视口代理 + 自动回收</div>
         </div>
         <div class="stat-item">
-          <div class="stat-value">x64 &amp; ARM64</div>
-          <div class="stat-label" data-i18n="stats.arch">Windows 10 / 11 双架构原生支持</div>
+          <div class="stat-value">Win · macOS · Linux</div>
+          <div class="stat-label" data-i18n="stats.arch">全平台原生编译（含 Win/Mac ARM64）</div>
         </div>
       </div>
     </section>
@@ -140,38 +140,38 @@
         <div class="bento-grid">
           <article class="card">
             <div class="card-icon blue">⚡</div>
-            <h3 data-i18n="feat.perf.title">低内存与秒级切换</h3>
-            <p data-i18n="feat.perf.desc">采用 2560px 视口代理图与按需无损原图升级，搭配定向预取、mimalloc 与 25 秒空闲自动内存回收，大幅降低长时间看图内存占用。</p>
+            <h3 data-i18n="feat.perf.title">SIMD 加速与超低内存</h3>
+            <p data-i18n="feat.perf.desc">采用 fast_image_resize SIMD 缩放与 RGB8 快速路径，结合 2560px 视口代理图、按需原图升级、mimalloc 与空闲自动回收，长时间看图依然轻盈流畅。</p>
           </article>
 
           <article class="card">
             <div class="card-icon purple">🎞️</div>
-            <h3 data-i18n="feat.formats.title">次世代格式、双动图与相机 RAW</h3>
-            <p data-i18n="feat.formats.desc">内置纯 Rust AVIF 解码器与双模式轻量 HEIC/HEIF 插件，无需安装 ImageMagick 或 FFmpeg；流畅播放动态 GIF 与动态 WebP，支持 SVG 智能背景及主流相机 RAW。</p>
-          </article>
-
-          <article class="card">
-            <div class="card-icon cyan">🖼️</div>
-            <h3 data-i18n="feat.frameless.title">无边框沉浸与窗口自适应</h3>
-            <p data-i18n="feat.frameless.desc">按 F11 一键进入持久化无边框模式，直接拖拽画面移动窗口；按 F9 自动按图片比例调整窗口尺寸，支持置顶与一键设为壁纸。</p>
+            <h3 data-i18n="feat.formats.title">次世代格式、动图控制与 RAW</h3>
+            <p data-i18n="feat.formats.desc">原生内置纯 Rust AVIF 与 JPEG XL (.jxl) 解码，HEIC/HEIF 开箱即看；GIF / WebP 动图支持 Space 暂停、逐帧步进与帧进度显示，兼顾 SVG 智能背景与相机 RAW。</p>
           </article>
 
           <article class="card">
             <div class="card-icon emerald">✂️</div>
-            <h3 data-i18n="feat.crop.title">交互式裁剪与原子安全保存</h3>
-            <p data-i18n="feat.crop.desc">支持自由与 1:1 / 4:3 / 16:9 / 3:2 比例全分辨率裁剪，框选后可直接拖动裁剪区微调；覆盖保存原图 (Ctrl+S) 采用原子写入与二次确认，并支持多格式另存为。</p>
+            <h3 data-i18n="feat.crop.title">裁剪、轻量调色与批量转换</h3>
+            <p data-i18n="feat.crop.desc">支持可拖动选区裁剪 (C)、亮度/对比度/饱和度/灰度/反色调节 (E)、8 种格式批量转换与 SIMD 缩放 (Ctrl+Shift+B)，覆盖保存采用原子写回防损坏。</p>
           </article>
 
           <article class="card">
             <div class="card-icon amber">🎨</div>
-            <h3 data-i18n="feat.tools.title">实时取色器与 EXIF 面板</h3>
-            <p data-i18n="feat.tools.desc">按 K 悬停实时取色并单击复制 HEX / RGB / HSL；按 I 展开侧边栏查看相机型号、镜头、光圈、快门、ISO 等完整拍摄参数。</p>
+            <h3 data-i18n="feat.tools.title">AI 绘图参数、EXIF GPS 与取色器</h3>
+            <p data-i18n="feat.tools.desc">自动解析 SD / ComfyUI / NovelAI / Midjourney 提示词与参数并支持一键复制；EXIF GPS 一键打开地图；按 K 实时取色复制 HEX / RGB / HSL。</p>
           </article>
 
           <article class="card">
-            <div class="card-icon rose">🪟</div>
-            <h3 data-i18n="feat.win.title">深度 Windows 原生集成与打印</h3>
-            <p data-i18n="feat.win.desc">支持 Ctrl+P 调起独立隔离的 Windows 原生照片打印向导；独立设置窗口支持双语与 DWM 深浅标题栏同步，免管理员权限注册右键菜单与文件关联。</p>
+            <div class="card-icon cyan">🖨️</div>
+            <h3 data-i18n="feat.print.title">所见即所得打印预览与批量打印</h3>
+            <p data-i18n="feat.print.desc">内置双主题打印预览弹窗 (Ctrl+P)，自动读取系统打印机，支持当前/全部/自选批量打印、A4/A3/Letter、自动方向、边距与份数，单作业多页输出。</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon rose">⚙️</div>
+            <h3 data-i18n="feat.win.title">内嵌设置中心与跨平台原生体验</h3>
+            <p data-i18n="feat.win.desc">单窗口内嵌设置弹窗 (Ctrl+,) 支持配置备份/恢复/重置、启动自动打开上次图片与 SHA-256 校验更新；Windows 额外保留无边框 (F11)、窗口自适应 (F9) 与右键菜单集成。</p>
           </article>
         </div>
       </div>
@@ -204,12 +204,13 @@
             <h3 data-i18n="formats.nextgen">次世代与矢量格式</h3>
             <div class="tag-list">
               <span class="tag tag-accent">AVIF (Built-in)</span>
+              <span class="tag tag-accent">JPEG XL (.jxl)</span>
               <span class="tag tag-accent">HEIC / HEIF</span>
               <span class="tag tag-accent">SVG / SVGZ</span>
               <span class="tag">JXR</span>
             </div>
             <p class="format-note" data-i18n="formats.nextgenNote">
-              AVIF 由纯 Rust 内置解码；HEIC/HEIF 随安装包内置轻量 libheif 插件，便携版亦支持一键在线安装。
+              AVIF 与 JPEG XL 由纯 Rust 原生内置解码；HEIC/HEIF 在 Windows 随安装包内置 libheif 插件，macOS 自动调用系统 ImageIO。
             </p>
           </div>
 
@@ -264,11 +265,11 @@
           <div class="shortcut-card">
             <h3 data-i18n="sc.edit">编辑与工具</h3>
             <ul>
-              <li><span data-i18n="sc.crop">交互式裁剪（可拖动选区）</span><span class="keys"><kbd>C</kbd></span></li>
-              <li><span data-i18n="sc.save">保存覆盖原图 / 另存为</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></span></li>
-              <li><span data-i18n="sc.rotate">旋转 / 水平垂直翻转</span><span class="keys"><kbd>R</kbd> / <kbd>H</kbd> / <kbd>V</kbd></span></li>
-              <li><span data-i18n="sc.picker">实时取色器 / EXIF 面板</span><span class="keys"><kbd>K</kbd> / <kbd>I</kbd></span></li>
-              <li><span data-i18n="sc.print">打印当前图片 / 设置窗口</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd></span></li>
+              <li><span data-i18n="sc.crop">交互式裁剪 / 色彩调节</span><span class="keys"><kbd>C</kbd> / <kbd>E</kbd></span></li>
+              <li><span data-i18n="sc.save">保存覆盖 / 另存为</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></span></li>
+              <li><span data-i18n="sc.batch">批量转换与缩放 / 重命名</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> / <kbd>F2</kbd></span></li>
+              <li><span data-i18n="sc.picker">实时取色器 / EXIF 与 AI 参数</span><span class="keys"><kbd>K</kbd> / <kbd>I</kbd></span></li>
+              <li><span data-i18n="sc.print">打印预览 / 内嵌设置中心</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd></span></li>
             </ul>
           </div>
         </div>
@@ -281,38 +282,40 @@
         <div class="section-head">
           <span class="section-eyebrow" data-i18n="dl.eyebrow">立即体验</span>
           <h2 class="section-title" data-i18n="dl.title">下载 Simage</h2>
-          <p class="section-desc" id="dl-desc" data-i18n="dl.desc">免费开源，支持 Windows 10 / 11（64位 x64 与原生 ARM64）。</p>
+          <p class="section-desc" id="dl-desc" data-i18n="dl.desc">免费开源（GPL-3.0），原生支持 Windows、macOS 与 Linux。</p>
         </div>
 
         <div class="download-grid">
           <div class="dl-card featured">
             <div class="dl-badge" data-i18n="dl.recommended">推荐</div>
-            <h3>Windows x64</h3>
-            <p class="dl-sub" data-i18n="dl.x64Desc">适用于绝大多数 Intel / AMD 64位电脑。安装包已内置 HEIF 插件与可选右键菜单集成。</p>
+            <h3>Windows x64 &amp; ARM64</h3>
+            <p class="dl-sub" data-i18n="dl.x64Desc">适用于 Windows 10 / 11（Intel / AMD x64 与骁龙 ARM64）。安装包内置 HEIF 插件与右键菜单集成，亦支持 Scoop 安装。</p>
             <div class="dl-actions">
-              <a id="dl-x64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-block" data-i18n="dl.installer">下载安装程序 (.exe)</a>
-              <a id="dl-x64-zip" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.portable">下载便携版 (.zip)</a>
+              <a id="dl-x64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-block" data-i18n="dl.installer">下载 Windows x64 安装程序 (.exe)</a>
+              <a id="dl-arm64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary btn-block" data-i18n="dl.installerArm64">下载 Windows ARM64 安装程序 (.exe)</a>
+              <a id="dl-x64-zip" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.portable">下载 Windows 便携版 (.zip)</a>
             </div>
           </div>
 
           <div class="dl-card">
-            <div class="dl-badge subtle">ARM64</div>
-            <h3>Windows ARM64</h3>
-            <p class="dl-sub" data-i18n="dl.arm64Desc">专为骁龙 X Elite / Surface Pro ARM 等 Windows ARM64 设备原生编译，更低功耗与更高响应速度。</p>
+            <div class="dl-badge subtle">macOS</div>
+            <h3>macOS (Apple Silicon &amp; Intel)</h3>
+            <p class="dl-sub" data-i18n="dl.macosDesc">基于 Metal GPU 硬件加速，内置原生 sips 解码 HEIC / RAW，提供 DMG 安装镜像与便携压缩包。</p>
             <div class="dl-actions">
-              <a id="dl-arm64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary btn-block" data-i18n="dl.installer">下载安装程序 (.exe)</a>
-              <a id="dl-arm64-zip" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.portable">下载便携版 (.zip)</a>
+              <a id="dl-macos-arm64" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary btn-block" data-i18n="dl.macosArm64">下载 macOS Apple Silicon (.dmg)</a>
+              <a id="dl-macos-x64" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.macosX64">下载 macOS Intel (.dmg)</a>
             </div>
           </div>
 
           <div class="dl-card">
-            <div class="dl-badge subtle">CLI</div>
-            <h3>Scoop Bucket</h3>
-            <p class="dl-sub" data-i18n="dl.scoopDesc">自动识别 x64 / ARM64 架构，一行命令安装并支持后续自动更新。</p>
-            <pre class="code-box"><code>scoop bucket add simage https://github.com/lovebai/Simage
-scoop install simage/simage
-simage --register</code></pre>
-            <a href="https://github.com/lovebai/Simage/releases" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.allReleases">查看全部历史版本与校验和 →</a>
+            <div class="dl-badge subtle">Linux</div>
+            <h3>Linux (x64)</h3>
+            <p class="dl-sub" data-i18n="dl.linuxDesc">支持 Wayland / X11 与 Vulkan 硬件加速，提供 Debian / Ubuntu .deb 安装包与通用便携包。</p>
+            <div class="dl-actions">
+              <a id="dl-linux-deb" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary btn-block" data-i18n="dl.linuxDeb">下载 Debian / Ubuntu (.deb)</a>
+              <a id="dl-linux-tar" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.linuxTar">下载通用便携包 (.tar.gz)</a>
+              <a href="https://github.com/lovebai/Simage/releases" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.allReleases">查看全部版本与 SHA-256 校验和 →</a>
+            </div>
           </div>
         </div>
       </div>

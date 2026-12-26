@@ -8,7 +8,7 @@
   <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/github/v/release/lovebai/Simage?style=flat-square&color=2563eb" alt="GitHub Release" /></a>
   <a href="https://github.com/lovebai/Simage/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/lovebai/Simage/release.yml?style=flat-square" alt="Build Status" /></a>
   <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
-  <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078d4?style=flat-square" alt="Windows x64 & ARM64" /></a>
+  <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078d4?style=flat-square" alt="Windows, macOS & Linux" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 License" /></a>
 </p>
 
@@ -16,7 +16,7 @@
   <a href="README.md">English</a> | <b>简体中文</b>
 </p>
 
-**Simage**（取自 **See Image**）是一款基于 **Rust + GPUI 0.3** 构建的高性能 GPU 加速 Windows 看图软件（原生支持 **x64 与 ARM64**）。开箱支持 AVIF / JPEG XL / HEIC / SVG / RAW / GIF 与 WebP 动图、EXIF/GPS/AI 绘图参数解析、轻量调色与批量转换、所见即所得多页打印预览、持久化无边框模式与深浅双主题。
+**Simage**（取自 **See Image**）是一款基于 **Rust + GPUI 0.3** 构建的高性能跨平台 GPU 加速看图软件，原生支持 **Windows (x64/ARM64)、macOS (ARM64/x64) 与 Linux (x64)**。开箱支持 AVIF / JPEG XL / HEIC / SVG / RAW / GIF 与 WebP 动图、EXIF/GPS/AI 绘图参数解析、轻量调色与批量转换、所见即所得多页打印预览与深浅双主题（Windows 额外保留无边框悬浮、窗口自适应与右键菜单集成）。
 
 ---
 
@@ -129,7 +129,7 @@ cargo +stable-x86_64-pc-windows-gnu test
 
 ## 自动发布 (GitHub Actions)
 
-推送版本标签即可自动触发 [.github/workflows/release.yml](.github/workflows/release.yml) 在 `windows-latest`（**x64**）与 `windows-11-arm`（原生 **ARM64**）上并行编译便携 ZIP、内置 `libheif` 插件的 Inno Setup 安装包与 `SHA256SUMS.txt`，发布到 GitHub Releases 并自动更新 `bucket/simage.json`：
+推送版本标签即可自动触发 [.github/workflows/release.yml](.github/workflows/release.yml) 在三端矩阵（**Windows x64 & ARM64**、**macOS Apple Silicon & Intel**、**Linux x64**）上并行编译安装包（`.exe` / `.dmg` / `.deb`）、便携包（`.zip` / `.tar.gz`）与 `SHA256SUMS.txt`，发布到 GitHub Releases 并自动更新 `bucket/simage.json`：
 
 ```bash
 git tag v0.3.6
