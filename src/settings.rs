@@ -28,6 +28,8 @@ enum UpdateState {
     Checking,
     UpToDate { latest_tag: String },
     UpdateAvailable(ReleaseInfo),
+    Downloading,
+    Launched,
     Failed(String),
 }
 
@@ -412,6 +414,26 @@ impl SettingsWindow {
                             }
                         }
                     }
+                    Err(e) => UpdateState::Failed(format!("{}", e)),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn start_silent_upgrade(&mut self, info: ReleaseInfo, cx: &mut Context<Self>) {
+        self.update_state = UpdateState::Downloading;
+        cx.notify();
+
+        self._update_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::download_and_run_silent_upgrade(&info) })
+                .await;
+
+            let _ = this.update(cx, |win, cx| {
+                win.update_state = match res {
+                    Ok(()) => UpdateState::Launched,
                     Err(e) => UpdateState::Failed(format!("{}", e)),
                 };
                 cx.notify();
@@ -1298,7 +1320,10 @@ impl SettingsWindow {
         s: Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_checking = matches!(self.update_state, UpdateState::Checking);
+        let is_checking = matches!(
+            self.update_state,
+            UpdateState::Checking | UpdateState::Downloading
+        );
 
         let update_status_el: AnyElement = match &self.update_state {
             UpdateState::Idle => div().into_any_element(),
@@ -1306,6 +1331,24 @@ impl SettingsWindow {
                 .text_xs()
                 .text_color(theme.text_muted)
                 .child(s.settings_checking_update)
+                .into_any_element(),
+            UpdateState::Downloading => div()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .bg(theme.surface)
+                .text_xs()
+                .text_color(theme.accent)
+                .child(s.settings_updating)
+                .into_any_element(),
+            UpdateState::Launched => div()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .bg(theme.accent_soft)
+                .text_xs()
+                .text_color(theme.accent)
+                .child(format!("✓ {}", s.settings_update_launched))
                 .into_any_element(),
             UpdateState::UpToDate { latest_tag } => div()
                 .px(px(10.0))
@@ -1318,6 +1361,8 @@ impl SettingsWindow {
                 .into_any_element(),
             UpdateState::UpdateAvailable(info) => {
                 let url = info.html_url.clone();
+                let can_install = info.installer_url.is_some();
+                let install_info = info.clone();
                 div()
                     .p(px(10.0))
                     .rounded(px(7.0))
@@ -1353,17 +1398,43 @@ impl SettingsWindow {
                     )
                     .child(
                         div()
-                            .id("open-release-btn")
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded(px(6.0))
-                            .bg(theme.accent)
-                            .text_color(gpui::white())
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(move |_, _, _| win_ext::open_url_in_browser(&url))
-                            .child(s.settings_update_download),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(can_install, |row| {
+                                row.child(
+                                    div()
+                                        .id("silent-upgrade-btn")
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.accent)
+                                        .text_color(gpui::white())
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_silent_upgrade(install_info.clone(), cx);
+                                        }))
+                                        .child(s.settings_update_install),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("open-release-btn")
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_color(theme.text)
+                                    .text_xs()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(move |_, _, _| win_ext::open_url_in_browser(&url))
+                                    .child(s.settings_update_download),
+                            ),
                     )
                     .into_any_element()
             }

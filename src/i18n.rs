@@ -150,6 +150,9 @@ pub struct Strings {
     pub settings_update_latest: &'static str,
     pub settings_update_available: &'static str,
     pub settings_update_download: &'static str,
+    pub settings_update_install: &'static str,
+    pub settings_updating: &'static str,
+    pub settings_update_launched: &'static str,
     pub settings_update_failed: &'static str,
     pub settings_copied_url: &'static str,
 
@@ -384,6 +387,9 @@ pub fn tr(lang: Language) -> Strings {
             settings_update_latest: "当前已是最新版本",
             settings_update_available: "发现新版本",
             settings_update_download: "前往发布页下载",
+            settings_update_install: "一键静默更新",
+            settings_updating: "正在下载并校验 SHA-256 安装包...",
+            settings_update_launched: "已启动静默更新程序，软件即将自动重启",
             settings_update_failed: "检查更新失败",
             settings_copied_url: "已复制开源项目地址",
 
@@ -605,6 +611,9 @@ pub fn tr(lang: Language) -> Strings {
             settings_update_latest: "You are on the latest version",
             settings_update_available: "New version available",
             settings_update_download: "Open Release Page",
+            settings_update_install: "Update Now",
+            settings_updating: "Downloading & verifying SHA-256...",
+            settings_update_launched: "Silent updater launched, restarting soon",
             settings_update_failed: "Update check failed",
             settings_copied_url: "Copied repository URL",
 
