@@ -16,7 +16,7 @@
   <a href="README.md">English</a> | <b>简体中文</b>
 </p>
 
-基于 **Rust + GPUI 0.3** 构建的高性能 GPU 加速 Windows 看图软件（原生支持 **x64 与 ARM64**）。开箱支持 AVIF / JPEG XL / HEIC / SVG / RAW / GIF 与 WebP 动图、EXIF/GPS/AI 绘图参数解析、轻量调色与批量转换、所见即所得多页打印预览、持久化无边框模式与深浅双主题。
+**Simage**（取自 **See Image**）是一款基于 **Rust + GPUI 0.3** 构建的高性能 GPU 加速 Windows 看图软件（原生支持 **x64 与 ARM64**）。开箱支持 AVIF / JPEG XL / HEIC / SVG / RAW / GIF 与 WebP 动图、EXIF/GPS/AI 绘图参数解析、轻量调色与批量转换、所见即所得多页打印预览、持久化无边框模式与深浅双主题。
 
 ---
 

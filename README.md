@@ -16,7 +16,7 @@
   <b>English</b> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-A fast, modern, GPU-accelerated image viewer for Windows (**x64 & native ARM64**) built with **Rust + GPUI 0.3**. Supports wide format decoding (AVIF, JPEG XL, HEIC/HEIF, SVG, RAW, animated GIF/WebP), EXIF/GPS/AI prompt inspection, light editing & batch conversion, WYSIWYG multi-page printing, true frameless mode, and an integrated dark/light UI out of the box.
+**Simage** *(short for **See Image**)* is a fast, modern, GPU-accelerated image viewer for Windows (**x64 & native ARM64**) built with **Rust + GPUI 0.3**. Supports wide format decoding (AVIF, JPEG XL, HEIC/HEIF, SVG, RAW, animated GIF/WebP), EXIF/GPS/AI prompt inspection, light editing & batch conversion, WYSIWYG multi-page printing, true frameless mode, and an integrated dark/light UI out of the box.
 
 ---
 
