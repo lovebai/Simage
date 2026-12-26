@@ -8,6 +8,7 @@
   <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/github/v/release/lovebai/Simage?style=flat-square&color=2563eb" alt="GitHub Release" /></a>
   <a href="https://github.com/lovebai/Simage/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/lovebai/Simage/release.yml?style=flat-square" alt="Build Status" /></a>
   <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
+  <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078d4?style=flat-square" alt="Windows x64 & ARM64" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 License" /></a>
 </p>
 
@@ -15,7 +16,7 @@
   <b>English</b> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-A fast, modern, GPU-accelerated image viewer for Windows built with **Rust + GPUI 0.3** and inspired by ImageGlass. Supports wide format decoding, bilingual UI (English / Chinese), auto window-fit, true frameless mode, interactive cropping, EXIF inspection, and real-time color picking out of the box.
+A fast, modern, GPU-accelerated image viewer for Windows (**x64 & native ARM64**) built with **Rust + GPUI 0.3**. Supports wide format decoding (AVIF, JPEG XL, HEIC/HEIF, SVG, RAW, animated GIF/WebP), EXIF/GPS/AI prompt inspection, light editing & batch conversion, WYSIWYG multi-page printing, true frameless mode, and an integrated dark/light UI out of the box.
 
 ---
 
@@ -23,41 +24,46 @@ A fast, modern, GPU-accelerated image viewer for Windows built with **Rust + GPU
 
 ### Decoding & Performance
 - **Wide Format Support**:
-  - Standard & Animated: PNG, JPEG, animated GIF, WebP, BMP, ICO, TIFF, TGA, QOI, PNM, HDR, EXR, Farbfeld (with EXIF auto-orientation)
-  - Vector: **SVG / SVGZ** (crisp rasterization via `usvg` + `resvg` with cached font database)
-  - Next-Gen: **AVIF / HEIC / HEIF / JXR** (native Windows WIC decoders first, with `magick` / `ffmpeg` fallback)
+  - Standard & Animated: PNG, JPEG, **animated GIF & animated WebP** (with `Space` play/pause, frame stepping, and live frame progress), BMP, ICO, TIFF, TGA, QOI, PNM, HDR, EXR, Farbfeld (with EXIF auto-orientation)
+  - Vector: **SVG / SVGZ** (crisp rasterization via `usvg` + `resvg` with cached font database and automatic light/dark backdrop detection for transparent icons)
+  - Next-Gen: **AVIF** (built-in pure-Rust `zenavif`), **JPEG XL (`.jxl`)** (built-in pure-Rust `jxl-oxide`), **HEIC / HEIF** (Windows WIC hardware + bundled/on-demand `libheif` codec plugin), **JXR**
   - Camera RAW: **DNG, CR2, CR3, NEF, ARW, ORF, RW2, PEF, RAF, SRW**, etc. (`rawloader` + WIC)
-- **Low Memory & Instant Navigation**:
-  - Async background decoding, parallel adjacent-image prefetching, and Explorer-style natural sorting
-  - Ultra-fast thumbnails powered by Windows Shell thumbnail cache (`IShellItemImageFactory`) + 4-way parallel outward-spiral loading
-  - Single-copy BGRA pixel buffer (zero redundant copies, zero-copy color picking)
-  - Byte-budgeted 6-slot / 256 MB image LRU + 64-slot thumbnail LRU with explicit GPU texture eviction (`cx.drop_image`)
+- **SIMD Acceleration & Ultra-Low Memory**:
+  - **SIMD resizing** via `fast_image_resize` (AVX2 / SSE4.1 / NEON) and an **opaque RGB8 fast path** (resize in 3bpp → EXIF orient on smaller buffer → direct BGRA8)
+  - Viewport display proxy (`2560px`) with automatic full-resolution upgrade on deep zoom, crop, color pick, or save
+  - `mimalloc` allocator (MSVC), single-copy BGRA buffer, byte-budgeted image & thumbnail LRU caches with explicit GPU texture eviction (`cx.drop_image`), and idle working-set trimming
+  - Windows Shell thumbnail cache (`IShellItemImageFactory`) + parallel outward-spiral loading for instant bottom filmstrip thumbnails
 
 ### Viewport, Window & Interaction
 - **Zoom-to-Cursor & Pan**: Smooth scroll-wheel zoom anchored at the cursor, click-drag pan, double-click Fit ↔ 100%, and **Zoom Lock (`L`)**
-- **Canvas Context Menu**: Right-click anywhere on the canvas for quick actions (Copy Image, Copy Path, Save As, Set Wallpaper, Fit / 100% / Window Fit, Rotate, Crop, Color Picker, Frameless, Always on Top, Sort, Settings, Reveal, Delete)
+- **Animated Playback Control**: Press `Space` on animated GIF/WebP to play/pause, step frame-by-frame, and view live frame progress in the status bar
+- **Inline Filename Rename (`F2` / Double-Click Status Bar Filename)**: Rename files in place while automatically preserving the original file extension
+- **Canvas Context Menu**: Right-click anywhere on the canvas for quick actions (adapts cleanly to compact/small windows)
 - **Sorting**: Cycle between **Name / Modified / Size** and **Asc / Desc** with automatic persistence
-- **Window Fit (`F9`)**: Automatically resizes and centers the window to match the image aspect ratio, including on image switch
-- **Frameless Window Fit (`F11` / `F10`)**: Strips the window frame and chrome to display pure imagery fitted to the aspect ratio; drag the image directly to move the window (`Alt+Enter` for native fullscreen)
-- **Always on Top (`Ctrl+Shift+T`)**: Keep the viewer pinned above all other windows
-- **Set as Desktop Wallpaper (`Ctrl+Shift+W`)**: Apply the current image (including WebP/AVIF/HEIC/SVG/RAW and active rotations/crops) directly as your Windows desktop wallpaper
+- **Window Fit (`F9`)** & **Persistent Frameless Mode (`F11`)**: Strip window frame and chrome to display pure imagery fitted to aspect ratio; drag the image directly to move the window; `F11` toggles frameless mode (`Alt+Enter` for native fullscreen)
+- **Always on Top (`Ctrl+Shift+T`)** & **Set as Desktop Wallpaper (`Ctrl+Shift+W`)**
 
-### Standalone Settings Window & Windows Integration
-- **Standalone Settings Window (`Ctrl+,`)**:
-  - **General**: Real-time language switching (English / 简体中文), Dark/Light theme toggle (syncing DWM titlebars on both windows), UI visibility toggles, and slideshow interval selector
-  - **File Associations & Context Menu (Independent)**: Select specific image formats to associate and apply/remove file associations separately, open Windows Default Apps directly, or independently register/remove the Explorer context menu (`Open with Simage`) — all per-user without Admin privileges (`simage.exe --register` / `--unregister` CLI also supported)
-  - **Shortcuts**: Complete keyboard & mouse shortcuts reference (jump straight here with `?` or `F1`)
-  - **About & Updates**: Built-in GitHub Releases update checker and quick open/copy for the repository URL
-- **Embedded Multi-Resolution App Icon**: Crisp `16px–256px` Windows icon across taskbar, titlebar, and `.exe`
+### Editing, Batch Export, Printing & Metadata
+- **Interactive Crop (`C`)**: Visual mask + pixel dimension badge with `Free / 1:1 / 4:3 / 16:9 / 3:2` aspect presets and draggable crop selection box
+- **Light Color Adjustments (`E`)**: Real-time **Brightness, Contrast, Saturation, Grayscale, and Invert** controls integrated into full-resolution Save / Save As
+- **Safe Overwrite Save (`Ctrl+S`) & Save As (`Ctrl+Shift+S`)**: Atomic file write with overwrite confirmation dialog; export to PNG, JPEG, WebP, BMP, TIFF, ICO, QOI, or TGA
+- **Batch Format Conversion & SIMD Resize (`Ctrl+Shift+B`)**: Convert current image or entire folder to 8 formats (with JPEG quality 75–100%, percentage & max-edge presets, custom output folder, and automatic non-clobber naming)
+- **Built-in WYSIWYG Print Preview & Batch Multi-Page Print (`Ctrl+P`)**:
+  - Enumerates real installed printers inside the themed dialog
+  - Supports **Current / All / Custom** file selection with live `‹ 1 / N ›` page preview
+  - Exact millimeter preview for **A4 / A3 / Letter**, **Auto / Portrait / Landscape** per-page orientation, **Contain / Cover**, **Normal / Narrow / None** margins, and **Copies (1–99)**
+  - Dispatches a single multi-page print job via `.NET PrintDocument` (plus optional fallback to the classic Windows Print Pictures wizard)
+- **EXIF, GPS & AI Generation Metadata (`I`)**:
+  - Displays camera, lens, focal length, aperture, shutter speed, ISO, capture date, and **EXIF GPS coordinates with one-click Open in OpenStreetMap**
+  - Automatically parses **AI generation prompts & parameters** (Stable Diffusion / Forge / ComfyUI / NovelAI / Midjourney) from PNG `tEXt/zTXt/iTXt`, EXIF, and XMP with **one-click Copy Full Prompt**
+- **Real-Time Color Picker (`K`)** & **Copy Image to Clipboard (`Ctrl+C`)**
 
-### Editing, Color Picker, EXIF & Polish
-- **Copy Image to Clipboard (`Ctrl+C`)**: Copies the current (including rotated/cropped) bitmap directly as `CF_DIB` for pasting into chat apps, documents, and editors
-- **EXIF Metadata Panel (`I`)**: Displays camera model, lens, focal length, aperture, shutter speed, ISO, and capture date alongside clean wrappable file paths
-- **Interactive Crop (`C`) & Save As (`Ctrl+S`)**: Visual mask + pixel dimension badge with `Free / 1:1 / 4:3 / 16:9 / 3:2` aspect presets; export to PNG, JPEG, WebP, BMP, TIFF, ICO, or QOI
-- **Real-Time Color Picker (`K`)**: Inspect `(X, Y)`, color swatch, HEX, RGB/RGBA, and HSL on hover; click to copy HEX
-- **Vector Icons & Tooltips**: Embedded SVG toolbar icons with localized hover tooltips
-- **Safe Delete Confirmation**: Pressing `Delete` prompts for confirmation before moving files to the Recycle Bin
-- **Persistent Config**: Automatically saves preferences, custom associated formats, and window size to `%APPDATA%\Simage\config.json`
+### In-Window Settings Modal & Windows Integration
+- **In-Window Modal Settings (`Ctrl+,`)** (zero extra OS windows, responsive to window size):
+  - **General**: Language (English / 简体中文), Dark/Light theme, UI visibility toggles, **Reopen last viewed image on direct startup**, Frameless mode persistence, Slideshow interval, built-in/plugin Codecs manager, and **Configuration Backup / Restore / Reset to Defaults**
+  - **File Associations & Context Menu (Independent)**: Per-user HKCU registration without Admin privileges (`simage.exe --register` / `--unregister` CLI also supported)
+  - **Shortcuts**: Complete keyboard & mouse reference (`?` or `F1`)
+  - **About & Silent Updates**: Rate-limit-free GitHub release detection, **SHA-256 verification** against `SHA256SUMS.txt`, and **one-click silent Windows upgrade**
 
 ---
 
@@ -66,32 +72,33 @@ A fast, modern, GPU-accelerated image viewer for Windows built with **Rust + GPU
 | Shortcut | Action |
 |---|---|
 | `Ctrl+O` / `Ctrl+Shift+O` | Open image / Open folder (drag-and-drop also supported) |
+| `Ctrl+S` / `Ctrl+Shift+S` | Overwrite Save (with confirm) / Save As |
+| `Ctrl+P` | Built-in WYSIWYG Print Preview & Batch Print |
+| `Ctrl+Shift+B` | Batch Format Conversion & Resize |
 | `Ctrl+C` / `Ctrl+Shift+C` | Copy image to clipboard / Copy full file path |
-| `Ctrl+S` | Save As (PNG / JPG / WebP / BMP / TIFF / ICO / QOI) |
-| `←` / `→` / `Space` / `Backspace` | Previous / Next image |
+| `F2` / Double-click filename | Rename current file (locks original extension) |
+| `←` / `→` / `Backspace` | Previous / Next image |
+| `Space` | Play/Pause animated GIF/WebP (or Next image on static images) |
 | `Home` / `End` | First / Last image |
 | `Mouse Wheel` / `+` / `-` | Zoom in / Zoom out |
 | `0` or `F` / `1` / `Double-Click` | Fit to window / Actual size 100% / Toggle |
-| `F9` | Toggle Window Fit to image |
-| `F11` / `F10` / `Alt+Enter` | Frameless Window Fit / Toggle Frameless Fit / Native Fullscreen |
-| `Ctrl+Shift+T` | Toggle Always on Top |
-| `Ctrl+Shift+W` | Set current image as desktop wallpaper |
-| `Esc` | Close overlay / exit mode, or close window |
+| `F9` / `F11` / `Alt+Enter` | Window Fit / Frameless Mode / Native Fullscreen |
+| `Ctrl+Shift+T` / `Ctrl+Shift+W` | Always on Top / Set as Desktop Wallpaper |
+| `Esc` | Close active modal/mode, or close app |
 | `L` | Lock zoom level across images |
 | `R` or `.` / `Ctrl+L` or `,` | Rotate clockwise / counter-clockwise 90° |
 | `H` / `V` | Flip horizontal / vertical |
-| `C` / `K` | Crop mode / Color picker |
-| `B` / `G` / `I` | Transparency checkerboard / Thumbnail gallery / Properties panel |
+| `C` / `E` / `K` | Crop mode / Color Adjustments / Color Picker |
+| `B` / `G` / `I` | Transparency checkerboard / Thumbnail gallery / Properties & EXIF/AI panel |
 | `T` / `S` or `F12` | Toggle Dark/Light theme / Slideshow |
 | `Delete` / `Ctrl+E` / `F5` | Move to Recycle Bin (with confirm) / Reveal in Explorer / Reload |
-| `Ctrl+,` | Open standalone Settings window |
-| `?` or `F1` | Open Settings window on the Shortcuts tab |
+| `Ctrl+,` / `?` or `F1` | Open Settings modal / Shortcuts tab |
 
 ---
 
 ## Installation (Scoop)
 
-This repository includes a built-in Scoop Bucket ([bucket/simage.json](bucket/simage.json)) for one-command installation and automatic updates:
+This repository includes a built-in Scoop Bucket ([bucket/simage.json](bucket/simage.json)) supporting both **Windows x64** and **Windows ARM64**:
 
 ```powershell
 scoop bucket add simage https://github.com/lovebai/Simage
@@ -113,21 +120,20 @@ simage --register
 cargo +stable-x86_64-pc-windows-gnu build
 .\target\debug\simage.exe
 
-# Build Release binary & portable ZIP (outputs to dist/Simage-v0.2.2-win64.zip)
-.\packaging\build_release.ps1
+# Run unit tests
+cargo +stable-x86_64-pc-windows-gnu test
 
-# Register / Unregister Windows context menu & file associations
-.\packaging\register_associations.ps1
-.\packaging\unregister_associations.ps1
+# Build Release binary & portable ZIP
+.\packaging\build_release.ps1
 ```
 
 ## Automated Releases (GitHub Actions)
 
-Pushing a version tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) on `windows-latest` to build the portable ZIP, Inno Setup installer, and `SHA256SUMS.txt`, publish a GitHub Release, and auto-update `bucket/simage.json`:
+Pushing a version tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) across a Windows matrix (`windows-latest` for **x64** and `windows-11-arm` for native **ARM64**) to build portable ZIPs, Inno Setup installers (with bundled `libheif` codec DLLs), and `SHA256SUMS.txt`, publish a GitHub Release, and auto-update `bucket/simage.json`:
 
 ```bash
-git tag v0.2.2
-git push origin v0.2.2
+git tag v0.3.6
+git push origin v0.3.6
 ```
 
 > On local Windows machines without the full Windows SDK installed, [.cargo/config.toml](.cargo/config.toml) and [tools/fxc_shim.rs](tools/fxc_shim.rs) compile GPUI D3D11 shaders using the built-in `d3dcompiler_47.dll`.
