@@ -712,6 +712,86 @@ fn render_general_tab(
                         ),
                 )
         })
+        // Configuration Backup / Restore / Reset Card
+        .child(
+            setting_card(theme)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .child(s.settings_config_section),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .child(s.settings_config_desc),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .pt(px(2.0))
+                        .child(
+                            div()
+                                .id("settings-config-backup")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.accent)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(gpui::white())
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.settings_backup_config(window, cx);
+                                }))
+                                .child(s.settings_config_backup),
+                        )
+                        .child(
+                            div()
+                                .id("settings-config-restore")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border)
+                                .hover(move |st| st.bg(theme.surface_hover))
+                                .text_xs()
+                                .text_color(theme.text)
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.settings_restore_config(window, cx);
+                                }))
+                                .child(s.settings_config_restore),
+                        )
+                        .child(
+                            div()
+                                .id("settings-config-reset")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border)
+                                .hover(move |st| st.bg(theme.surface_hover))
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.settings_reset_default_config(window, cx);
+                                }))
+                                .child(s.settings_config_reset),
+                        ),
+                ),
+        )
         .into_any_element()
 }
 

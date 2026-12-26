@@ -3322,6 +3322,121 @@ impl ImageViewer {
         self.show_toast(msg, cx);
     }
 
+    fn apply_config(&mut self, cfg: AppConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let frameless_changed = self.frameless_mode != cfg.frameless_mode;
+        let theme_changed = self.theme_mode != cfg.theme;
+        let topmost_changed = self.always_on_top != cfg.always_on_top;
+
+        self.language = cfg.language;
+        self.theme_mode = cfg.theme;
+        self.show_checkerboard = cfg.show_checkerboard;
+        self.show_toolbar = cfg.show_toolbar;
+        self.show_gallery = cfg.show_gallery;
+        self.show_info = cfg.show_info;
+        self.always_on_top = cfg.always_on_top;
+        self.frameless_mode = cfg.frameless_mode;
+        self.zoom_locked = cfg.zoom_locked;
+        self.slideshow_interval_secs = cfg.slideshow_interval_secs.max(1);
+        self.library.sort_by = cfg.sort_by;
+        self.library.sort_order = cfg.sort_order;
+        self.config = cfg;
+
+        if theme_changed {
+            win_ext::set_window_dark_mode(window, self.theme_mode == ThemeMode::Dark);
+        }
+        if topmost_changed {
+            win_ext::set_always_on_top(window, self.always_on_top);
+        }
+        if frameless_changed {
+            if let Some(hwnd) = win_ext::raw_hwnd_from_window(window) {
+                win_ext::set_hwnd_frameless(hwnd, self.frameless_mode);
+            }
+        }
+        self.persist_config(Some(window));
+        cx.notify();
+    }
+
+    pub fn settings_backup_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.persist_config(Some(window));
+        let cfg = self.config.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let dest = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::spawn(move || {
+                        rfd::FileDialog::new()
+                            .set_file_name("simage-config-backup.json")
+                            .add_filter("JSON", &["json"])
+                            .save_file()
+                    })
+                    .join()
+                    .ok()
+                    .flatten()
+                })
+                .await;
+            let Some(path) = dest else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move { cfg.export_to_path(&path) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match res {
+                Ok(()) => {
+                    let msg = viewer.s().toast_config_backup_ok;
+                    viewer.show_toast(msg, cx);
+                }
+                Err(e) => {
+                    viewer.show_toast(format!("Backup failed: {}", e), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn settings_restore_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let src = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::spawn(move || {
+                        rfd::FileDialog::new()
+                            .add_filter("JSON", &["json"])
+                            .pick_file()
+                    })
+                    .join()
+                    .ok()
+                    .flatten()
+                })
+                .await;
+            let Some(path) = src else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move { AppConfig::import_from_path(&path) })
+                .await;
+            let _ = this.update_in(cx, |viewer, window, cx| match res {
+                Ok(cfg) => {
+                    viewer.apply_config(cfg, window, cx);
+                    let msg = viewer.s().toast_config_restore_ok;
+                    viewer.show_toast(msg, cx);
+                }
+                Err(e) => {
+                    viewer.show_toast(format!("Restore failed: {}", e), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn settings_reset_default_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let default_cfg = AppConfig::default();
+        self.apply_config(default_cfg, window, cx);
+        let msg = self.s().toast_config_reset_ok;
+        self.show_toast(msg, cx);
+    }
+
     pub fn request_close_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_unsaved_edits() {
             self.pending_close_confirm = true;

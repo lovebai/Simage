@@ -3,7 +3,7 @@ use crate::library::{SortBy, SortOrder};
 use crate::theme::ThemeMode;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_ASSOCIATED_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tif", ".tiff", ".svg", ".avif",
@@ -76,17 +76,30 @@ impl AppConfig {
         let Some(path) = Self::config_path() else {
             return;
         };
+        let _ = self.export_to_path(&path);
+    }
+
+    pub fn export_to_path(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp_path = path.with_extension(format!("json.tmp_{}", std::process::id()));
-            if fs::write(&tmp_path, json).is_ok() {
-                if fs::rename(&tmp_path, &path).is_err() {
-                    let _ = fs::remove_file(&tmp_path);
-                }
-            }
+        let json = serde_json::to_string_pretty(self)?;
+        let tmp_path = path.with_extension(format!("json.tmp_{}", std::process::id()));
+        if let Err(e) = fs::write(&tmp_path, json) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e.into());
         }
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    pub fn import_from_path(path: &Path) -> anyhow::Result<Self> {
+        let content = fs::read_to_string(path)?;
+        let parsed: Self = serde_json::from_str(&content)?;
+        Ok(parsed)
     }
 }
 
@@ -106,5 +119,25 @@ mod tests {
         let serialized = serde_json::to_string(&cfg).unwrap();
         let roundtrip: AppConfig = serde_json::from_str(&serialized).unwrap();
         assert!(roundtrip.frameless_mode);
+    }
+
+    #[test]
+    fn test_config_export_and_import_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!(
+            "simage_cfg_backup_test_{}.json",
+            std::process::id()
+        ));
+        let mut cfg = AppConfig::default();
+        cfg.always_on_top = true;
+        cfg.slideshow_interval_secs = 7;
+        cfg.zoom_locked = true;
+
+        cfg.export_to_path(&tmp).expect("export config");
+        let loaded = AppConfig::import_from_path(&tmp).expect("import config");
+        let _ = std::fs::remove_file(&tmp);
+
+        assert!(loaded.always_on_top);
+        assert_eq!(loaded.slideshow_interval_secs, 7);
+        assert!(loaded.zoom_locked);
     }
 }
