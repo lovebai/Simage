@@ -11,6 +11,7 @@ mod i18n;
 mod icons;
 mod image_loader;
 mod library;
+mod print;
 mod settings;
 mod theme;
 mod ui;

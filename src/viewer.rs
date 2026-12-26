@@ -13,6 +13,7 @@ use crate::library::{
     ExifInfo, FileMetadataInfo, ImageLibrary, SortBy, SortOrder, read_exif_info,
     reveal_in_file_manager,
 };
+use crate::print::{self, PrintDialogState};
 use crate::settings::{
     APP_VERSION, GITHUB_LATEST_RELEASE_API, SettingsModalState, SettingsTab, UpdateState,
 };
@@ -285,11 +286,7 @@ pub struct ImageViewer {
     pub rename_open: bool,
     pub rename_input: String,
     pub rename_ext: String,
-    pub print_preview_open: bool,
-    pub print_all_in_folder: bool,
-    pub print_fit_cover: bool,
-    pub print_margin_idx: u8,
-    pub print_running: bool,
+    pub print_dialog: PrintDialogState,
     pub force_closing: bool,
     pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
@@ -398,11 +395,7 @@ impl ImageViewer {
             rename_open: false,
             rename_input: String::new(),
             rename_ext: String::new(),
-            print_preview_open: false,
-            print_all_in_folder: false,
-            print_fit_cover: false,
-            print_margin_idx: 0,
-            print_running: false,
+            print_dialog: PrintDialogState::default(),
             force_closing: false,
             context_menu_pos: None,
             frameless_mode: initial_frameless,
@@ -1590,49 +1583,202 @@ impl ImageViewer {
         cx.notify();
     }
 
-    // --- Built-in Print Preview & Multi-page Print ---
+    // --- Built-in WYSIWYG Print Preview & Batch Multi-page Print ---
 
     pub fn open_print_preview(&mut self, cx: &mut Context<Self>) {
         if self.current.is_none() {
             return;
         }
-        self.print_preview_open = true;
-        self.print_all_in_folder = false;
+        let cur_idx = self.library.current_index.unwrap_or(0);
+        self.print_dialog.selected_indices.clear();
+        if !self.library.is_empty() {
+            self.print_dialog.selected_indices.insert(cur_idx);
+        }
+        self.print_dialog.show_picker = false;
+        self.print_dialog.preview_cursor = 0;
+        if let Some(old) = self.print_dialog.preview_image.take() {
+            cx.drop_image(old, None);
+        }
+        self.print_dialog.preview_dims = None;
+        self.print_dialog.open = true;
+        self.context_menu_pos = None;
+
+        if !self.print_dialog.printers_loaded && !self.print_dialog.printers_loading {
+            self.print_dialog.printers_loading = true;
+            cx.spawn(async move |this, cx| {
+                let (printers, default_printer) = cx
+                    .background_executor()
+                    .spawn(async move { print::list_printers() })
+                    .await;
+                let _ = this.update(cx, |viewer, cx| {
+                    viewer.print_dialog.printers_loading = false;
+                    viewer.print_dialog.printers_loaded = true;
+                    viewer.print_dialog.available_printers = printers;
+                    if viewer.print_dialog.settings.printer.is_none() {
+                        viewer.print_dialog.settings.printer = default_printer;
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
     pub fn close_print_preview(&mut self, cx: &mut Context<Self>) {
-        if !self.print_running {
-            self.print_preview_open = false;
+        if !self.print_dialog.submitting {
+            self.print_dialog.open = false;
+            if let Some(old) = self.print_dialog.preview_image.take() {
+                cx.drop_image(old, None);
+            }
+            self.print_dialog.preview_dims = None;
             cx.notify();
         }
     }
 
-    pub fn execute_print_preview(&mut self, cx: &mut Context<Self>) {
-        if self.print_running {
+    pub fn print_select_scope_current(&mut self, cx: &mut Context<Self>) {
+        let cur_idx = self.library.current_index.unwrap_or(0);
+        self.print_dialog.selected_indices.clear();
+        if !self.library.is_empty() {
+            self.print_dialog.selected_indices.insert(cur_idx);
+        }
+        self.print_dialog.show_picker = false;
+        self.print_dialog.preview_cursor = 0;
+        self.refresh_print_preview_page(cx);
+    }
+
+    pub fn print_select_scope_all(&mut self, cx: &mut Context<Self>) {
+        self.print_dialog.selected_indices.clear();
+        for i in 0..self.library.len() {
+            self.print_dialog.selected_indices.insert(i);
+        }
+        self.print_dialog.show_picker = false;
+        let cur_idx = self.library.current_index.unwrap_or(0);
+        self.print_dialog.preview_cursor = cur_idx.min(self.library.len().saturating_sub(1));
+        self.refresh_print_preview_page(cx);
+    }
+
+    pub fn print_toggle_custom_picker(&mut self, cx: &mut Context<Self>) {
+        self.print_dialog.show_picker = !self.print_dialog.show_picker;
+        cx.notify();
+    }
+
+    pub fn print_toggle_file_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.print_dialog.selected_indices.contains(&idx) {
+            if self.print_dialog.selected_indices.len() > 1 {
+                self.print_dialog.selected_indices.remove(&idx);
+            }
+        } else {
+            self.print_dialog.selected_indices.insert(idx);
+        }
+        let len = self.print_dialog.selected_indices.len().max(1);
+        if self.print_dialog.preview_cursor >= len {
+            self.print_dialog.preview_cursor = len - 1;
+        }
+        self.refresh_print_preview_page(cx);
+    }
+
+    pub fn step_print_preview(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let total = self.library.len();
+        let cur_idx = self.library.current_index.unwrap_or(0);
+        let selected = self.print_dialog.ordered_selected_indices(total, cur_idx);
+        if selected.len() <= 1 {
+            return;
+        }
+        let len = selected.len() as isize;
+        let next = (self.print_dialog.preview_cursor as isize + delta).rem_euclid(len) as usize;
+        self.print_dialog.preview_cursor = next;
+        self.refresh_print_preview_page(cx);
+    }
+
+    fn refresh_print_preview_page(&mut self, cx: &mut Context<Self>) {
+        self.print_dialog.preview_gen = self.print_dialog.preview_gen.wrapping_add(1);
+        let preview_gen = self.print_dialog.preview_gen;
+        let total = self.library.len();
+        let cur_idx = self.library.current_index.unwrap_or(0);
+        let selected = self.print_dialog.ordered_selected_indices(total, cur_idx);
+        let target_idx = selected
+            .get(
+                self.print_dialog
+                    .preview_cursor
+                    .min(selected.len().saturating_sub(1)),
+            )
+            .copied()
+            .unwrap_or(cur_idx);
+
+        if target_idx == cur_idx {
+            if let Some(old) = self.print_dialog.preview_image.take() {
+                cx.drop_image(old, None);
+            }
+            self.print_dialog.preview_dims = None;
+            cx.notify();
+            return;
+        }
+
+        let Some(path) = self.library.files.get(target_idx).cloned() else {
+            cx.notify();
+            return;
+        };
+        if let Some(cached) = self.cache.get(&path) {
+            if let Some(old) = self.print_dialog.preview_image.take() {
+                cx.drop_image(old, None);
+            }
+            self.print_dialog.preview_dims = Some((cached.info.width, cached.info.height));
+            self.print_dialog.preview_image = Some(cached.render_image);
+            cx.notify();
+            return;
+        }
+
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { decode_image_for_display(&path) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                if !viewer.print_dialog.open || viewer.print_dialog.preview_gen != preview_gen {
+                    if let Ok(d) = res {
+                        cx.drop_image(d.render_image, None);
+                    }
+                    return;
+                }
+                if let Ok(decoded) = res {
+                    if let Some(old) = viewer.print_dialog.preview_image.take() {
+                        cx.drop_image(old, None);
+                    }
+                    viewer.print_dialog.preview_dims =
+                        Some((decoded.info.width, decoded.info.height));
+                    viewer.print_dialog.preview_image = Some(decoded.render_image);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn submit_print_job(&mut self, cx: &mut Context<Self>) {
+        if self.print_dialog.submitting {
             return;
         }
         let Some(current) = &self.current else {
             return;
         };
-        let print_all = self.print_all_in_folder;
-        let fit_cover = self.print_fit_cover;
-        let margin_ratio = match self.print_margin_idx {
-            1 => 0.03f32,
-            2 => 0.0f32,
-            _ => 0.06f32,
-        };
-        let doc_name = if print_all {
-            format!("Simage Batch ({} pages)", self.library.len())
-        } else {
-            current.file_meta.file_name.clone()
-        };
-
-        let files: Vec<PathBuf> = if print_all {
-            self.library.files.clone()
-        } else {
+        let total = self.library.len();
+        let cur_idx = self.library.current_index.unwrap_or(0);
+        let selected = self.print_dialog.ordered_selected_indices(total, cur_idx);
+        let files: Vec<PathBuf> = if selected.is_empty() {
             vec![current.path.clone()]
+        } else {
+            selected
+                .into_iter()
+                .filter_map(|i| self.library.files.get(i).cloned())
+                .collect()
         };
+        if files.is_empty() {
+            return;
+        }
+
+        let settings = self.print_dialog.settings.clone();
         let current_path = current.path.clone();
         let transform = self.transform;
         let adjustments = self.color_adjustments;
@@ -1643,16 +1789,16 @@ impl ImageViewer {
             None
         };
 
-        self.print_running = true;
+        self.print_dialog.submitting = true;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut pages: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(files.len());
+                    let mut pages: Vec<image::RgbaImage> = Vec::with_capacity(files.len());
                     for path in &files {
-                        let mut rgba = if *path == current_path {
+                        let rgba = if *path == current_path {
                             let src = if let Some(ref d) = current_decoded {
                                 d.clone()
                             } else {
@@ -1672,27 +1818,34 @@ impl ImageViewer {
                             src.transformed_first_rgba(ImageTransform::default())
                                 .ok_or_else(|| anyhow::anyhow!("Empty image"))?
                         };
-                        let _ = &mut rgba;
-                        pages.push((rgba.width(), rgba.height(), rgba.into_raw()));
+                        pages.push(rgba);
                     }
-                    win_ext::print_rgba_pages_via_gdi_dialog(
-                        &pages,
-                        &doc_name,
-                        fit_cover,
-                        margin_ratio,
-                    )
+                    print::print_rgba_pages_with_settings(&pages, &settings)
                 })
                 .await;
 
             let _ = this.update(cx, |viewer, cx| {
-                viewer.print_running = false;
-                viewer.print_preview_open = false;
+                viewer.print_dialog.submitting = false;
+                viewer.print_dialog.open = false;
+                if let Some(old) = viewer.print_dialog.preview_image.take() {
+                    cx.drop_image(old, None);
+                }
+                viewer.print_dialog.preview_dims = None;
                 match res {
-                    Ok(true) => {
-                        let msg = viewer.s().toast_print_opened;
+                    Ok(count) => {
+                        let printer = viewer
+                            .print_dialog
+                            .settings
+                            .printer
+                            .as_deref()
+                            .unwrap_or(viewer.s().print_default_printer);
+                        let msg = if count > 1 {
+                            format!("{} ({} · {})", viewer.s().print_sent_ok, count, printer)
+                        } else {
+                            format!("{} ({})", viewer.s().print_sent_ok, printer)
+                        };
                         viewer.show_toast(msg, cx);
                     }
-                    Ok(false) => {}
                     Err(e) => {
                         let prefix = viewer.s().toast_print_failed;
                         viewer.show_toast(format!("{}: {}", prefix, e), cx);
@@ -3345,9 +3498,12 @@ impl ImageViewer {
         }
 
         // Handle Print Preview / Batch Export Escape
-        if self.print_preview_open {
-            if key == "escape" {
-                self.close_print_preview(cx);
+        if self.print_dialog.open {
+            match key {
+                "escape" => self.close_print_preview(cx),
+                "left" => self.step_print_preview(-1, cx),
+                "right" => self.step_print_preview(1, cx),
+                _ => {}
             }
             return;
         }
