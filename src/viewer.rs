@@ -3,7 +3,8 @@ use crate::i18n::{Language, Strings, tr};
 use crate::image_loader::{
     CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache,
     can_overwrite_format, decode_image_file, decode_image_for_display, decode_thumbnail,
-    ensure_save_extension, sample_bgra_pixel, save_rgba_to_path,
+    ensure_save_extension, extract_single_frame_render_image, sample_bgra_pixel,
+    save_rgba_to_path,
 };
 use crate::library::{
     ExifInfo, FileMetadataInfo, ImageLibrary, SortBy, SortOrder, read_exif_info,
@@ -285,6 +286,13 @@ pub struct ImageViewer {
     pub slideshow_interval_secs: u64,
     pub _slideshow_task: Option<Task<()>>,
 
+    // Animated image (GIF / WebP) playback control
+    pub anim_paused: bool,
+    pub anim_frame_index: usize,
+    pub anim_paused_frame: Option<Arc<RenderImage>>,
+    pub anim_generation: u64,
+    pub _anim_task: Option<Task<()>>,
+
     // Transient status toast
     pub toast_message: Option<String>,
     pub toast_generation: u64,
@@ -374,6 +382,11 @@ impl ImageViewer {
             needs_window_fit: false,
             slideshow_active: false,
             _slideshow_task: None,
+            anim_paused: false,
+            anim_frame_index: 0,
+            anim_paused_frame: None,
+            anim_generation: 0,
+            _anim_task: None,
             toast_message: None,
             toast_generation: 0,
             transform_generation: 0,
@@ -937,6 +950,7 @@ impl ImageViewer {
                 self.drop_loaded_display(prev, window.as_deref_mut(), cx);
             }
             self.current = Some(self.build_loaded_display(path, decoded, file_meta, exif));
+            self.reset_animation_state(cx);
             self.loading_path = None;
             self.recompute_fit_zoom();
             if self.window_fit_mode || self.frameless_mode {
@@ -990,6 +1004,7 @@ impl ImageViewer {
                         file_meta,
                         exif,
                     ));
+                    viewer.reset_animation_state(cx);
                     viewer.error_message = None;
                     viewer.error_needs_heif_plugin = false;
                     viewer.recompute_fit_zoom();
@@ -1328,6 +1343,134 @@ impl ImageViewer {
         }
     }
 
+    // --- Animated Image Playback (GIF / WebP) ---
+
+    pub fn is_current_animated(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|c| c.render_image.frame_count() > 1)
+    }
+
+    pub fn reset_animation_state(&mut self, cx: &mut Context<Self>) {
+        self.anim_generation = self.anim_generation.wrapping_add(1);
+        self.anim_paused = false;
+        self.anim_frame_index = 0;
+        if let Some(old) = self.anim_paused_frame.take() {
+            cx.drop_image(old, None);
+        }
+        self._anim_task = None;
+        if self.is_current_animated() {
+            self.start_animation_ticker(cx);
+        }
+    }
+
+    fn start_animation_ticker(&mut self, cx: &mut Context<Self>) {
+        self.anim_generation = self.anim_generation.wrapping_add(1);
+        let anim_gen = self.anim_generation;
+        self._anim_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let delay_ms = match this.read_with(cx, |viewer, _| {
+                    if viewer.anim_generation != anim_gen || viewer.anim_paused {
+                        return None;
+                    }
+                    let current = viewer.current.as_ref()?;
+                    let count = current.render_image.frame_count();
+                    if count <= 1 {
+                        return None;
+                    }
+                    let idx = viewer.anim_frame_index % count;
+                    let (num, den) = current.render_image.delay(idx).numer_denom_ms();
+                    let ms = if den == 0 || num == 0 {
+                        100u64
+                    } else {
+                        (u64::from(num) / u64::from(den)).clamp(16, 10_000)
+                    };
+                    Some(ms)
+                }) {
+                    Ok(Some(ms)) => ms,
+                    _ => break,
+                };
+
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay_ms))
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |viewer, cx| {
+                        if viewer.anim_generation != anim_gen || viewer.anim_paused {
+                            return false;
+                        }
+                        let Some(current) = &viewer.current else {
+                            return false;
+                        };
+                        let count = current.render_image.frame_count();
+                        if count <= 1 {
+                            return false;
+                        }
+                        viewer.anim_frame_index = (viewer.anim_frame_index + 1) % count;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub fn toggle_animation_playback(&mut self, cx: &mut Context<Self>) {
+        if !self.is_current_animated() {
+            return;
+        }
+        if self.anim_paused {
+            self.anim_paused = false;
+            if let Some(old) = self.anim_paused_frame.take() {
+                cx.drop_image(old, None);
+            }
+            self.start_animation_ticker(cx);
+        } else {
+            self.anim_paused = true;
+            self.anim_generation = self.anim_generation.wrapping_add(1);
+            self._anim_task = None;
+            self.refresh_paused_animation_frame(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn step_animation_frame(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        let count = current.render_image.frame_count();
+        if count <= 1 {
+            return;
+        }
+        self.anim_paused = true;
+        self.anim_generation = self.anim_generation.wrapping_add(1);
+        self._anim_task = None;
+        let next = (self.anim_frame_index as isize + delta).rem_euclid(count as isize) as usize;
+        self.anim_frame_index = next;
+        self.refresh_paused_animation_frame(cx);
+        cx.notify();
+    }
+
+    fn refresh_paused_animation_frame(&mut self, cx: &mut Context<Self>) {
+        if !self.anim_paused {
+            return;
+        }
+        if let Some(old) = self.anim_paused_frame.take() {
+            cx.drop_image(old, None);
+        }
+        if let Some(current) = &self.current {
+            if current.render_image.frame_count() > 1 {
+                self.anim_paused_frame =
+                    extract_single_frame_render_image(&current.render_image, self.anim_frame_index);
+            }
+        }
+    }
+
     // --- Transforms & Crop ---
 
     fn apply_current_transform(&mut self, cx: &mut Context<Self>) {
@@ -1392,6 +1535,7 @@ impl ImageViewer {
                         cx.drop_image(old_img, None);
                     }
                 }
+                viewer.refresh_paused_animation_frame(cx);
                 viewer.recompute_fit_zoom();
                 cx.notify();
             });
@@ -2727,9 +2871,18 @@ impl ImageViewer {
             (true, false, false, "c") => self.copy_image_to_clipboard(cx),
             (true, true, false, "c") => self.copy_current_path(cx),
             (false, false, true, "enter") => window.toggle_fullscreen(),
-            (false, _, false, "right") | (false, _, false, "space") | (false, _, false, "pagedown") => {
+            (false, _, false, "right") | (false, _, false, "pagedown") => {
                 if !self.crop_mode {
                     self.next_image(window, cx);
+                }
+            }
+            (false, _, false, "space") => {
+                if !self.crop_mode {
+                    if self.is_current_animated() {
+                        self.toggle_animation_playback(cx);
+                    } else {
+                        self.next_image(window, cx);
+                    }
                 }
             }
             (false, _, false, "left") | (false, _, false, "backspace") | (false, _, false, "pageup") => {

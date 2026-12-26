@@ -135,6 +135,28 @@ fn render_image_frame_to_bgra(render_image: &RenderImage, frame_index: usize) ->
     RgbaImage::from_raw(w, h, bytes[..needed].to_vec())
 }
 
+/// Extract a single frame from a multi-frame `RenderImage` as a standalone 1-frame `RenderImage`
+/// (used when pausing or stepping through animated GIF / WebP frames).
+pub fn extract_single_frame_render_image(
+    render_image: &RenderImage,
+    frame_index: usize,
+) -> Option<Arc<RenderImage>> {
+    let count = render_image.frame_count();
+    if count == 0 {
+        return None;
+    }
+    let idx = frame_index % count;
+    let bgra = render_image_frame_to_bgra(render_image, idx)?;
+    let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
+    frames.push(Frame::from_parts(
+        bgra,
+        0,
+        0,
+        Delay::from_numer_denom_ms(100, 1),
+    ));
+    Some(Arc::new(RenderImage::new(frames)))
+}
+
 /// Extract an RGBA8 copy of frame `frame_index` from a BGRA `RenderImage` on demand.
 fn render_image_frame_to_rgba(render_image: &RenderImage, frame_index: usize) -> Option<RgbaImage> {
     let mut img = render_image_frame_to_bgra(render_image, frame_index)?;

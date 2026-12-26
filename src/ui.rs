@@ -131,7 +131,7 @@ pub fn render_viewer(
         )
         // 4. Bottom Status Bar
         .when(!viewer.frameless_mode, |el| {
-            el.child(render_status_bar(viewer, theme, s, effective_zoom))
+            el.child(render_status_bar(viewer, theme, s, effective_zoom, cx))
         })
         // 5. Window-level Right-Click Context Menu (renders above toolbar/gallery/statusbar)
         .when_some(viewer.context_menu_pos, |el, pos| {
@@ -971,13 +971,22 @@ fn render_canvas_content(
                     .when(!viewer.show_checkerboard, |el| {
                         el.when_some(solid_backdrop, |el, bg| el.bg(bg))
                     })
-                    .child(
-                        img(current.render_image.clone())
-                            .id(("canvas-main-image", current.render_image.id.0))
+                    .child({
+                        let display_img = if viewer.anim_paused {
+                            viewer
+                                .anim_paused_frame
+                                .clone()
+                                .unwrap_or_else(|| current.render_image.clone())
+                        } else {
+                            current.render_image.clone()
+                        };
+                        let img_id = display_img.id.0;
+                        img(display_img)
+                            .id(("canvas-main-image", img_id))
                             .w(px(disp_w))
                             .h(px(disp_h))
-                            .object_fit(ObjectFit::Fill),
-                    )
+                            .object_fit(ObjectFit::Fill)
+                    })
                     // Crop visual mask + selection box
                     .when_some(crop_box_ui, |el, (bx, by, bw, bh, pw, ph)| {
                         let mask = rgba(0x00000088);
@@ -1974,6 +1983,7 @@ fn render_status_bar(
     theme: Theme,
     s: Strings,
     effective_zoom: f32,
+    cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
     let left_items: Vec<String> = match &viewer.current {
         Some(current) => {
@@ -2029,6 +2039,69 @@ fn render_status_bar(
                 .flex_row()
                 .items_center()
                 .gap(px(12.0))
+                .when(viewer.is_current_animated(), |el| {
+                    let total_frames = viewer
+                        .current
+                        .as_ref()
+                        .map(|c| c.render_image.frame_count())
+                        .unwrap_or(1);
+                    let cur_frame = (viewer.anim_frame_index % total_frames.max(1)) + 1;
+                    let paused = viewer.anim_paused;
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .id("anim-prev-frame")
+                                    .px(px(3.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_color(theme.text_muted)
+                                    .hover(|h| h.text_color(theme.text))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.step_animation_frame(-1, cx);
+                                    }))
+                                    .child("◀"),
+                            )
+                            .child(
+                                div()
+                                    .id("anim-toggle-play")
+                                    .px(px(4.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_color(theme.accent)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_animation_playback(cx);
+                                    }))
+                                    .child(if paused { "▶" } else { "⏸" }),
+                            )
+                            .child(
+                                div()
+                                    .id("anim-next-frame")
+                                    .px(px(3.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .text_color(theme.text_muted)
+                                    .hover(|h| h.text_color(theme.text))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.step_animation_frame(1, cx);
+                                    }))
+                                    .child("▶"),
+                            )
+                            .child(
+                                div()
+                                    .pl(px(2.0))
+                                    .text_color(theme.text)
+                                    .child(format!("{} / {}", cur_frame, total_frames)),
+                            ),
+                    )
+                })
                 .when(!viewer.transform.is_identity(), |el| {
                     el.child(
                         div()
