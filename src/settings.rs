@@ -1308,7 +1308,7 @@ fn render_about_tab(
                                 .text_xs()
                                 .text_color(theme.text_muted)
                                 .child(format!(
-                                    "{}: v{}   •   {}: MITNC-1.0",
+                                    "{}: v{}   •   {}: GPL-3.0",
                                     s.settings_about_version, APP_VERSION, s.settings_about_license
                                 )),
                         ),

@@ -2,7 +2,7 @@
 name = "simage"
 version = "0.3.6"
 edition = "2024"
-license-file = "LICENSE"
+license = "GPL-3.0-only"
 repository = "https://github.com/lovebai/Simage"
 description = "A fast, modern image viewer inspired by ImageGlass, built with Rust and GPUI."
 

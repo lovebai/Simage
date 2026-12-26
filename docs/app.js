@@ -85,7 +85,7 @@
       "dl.installer": "下载安装程序 (.exe)",
       "dl.portable": "下载便携版 (.zip)",
       "dl.allReleases": "查看全部历史版本与校验和 →",
-      "footer.license": "基于 MITNC-1.0 开源协议发布",
+      "footer.license": "基于 GPL-3.0 开源协议发布",
       "footer.issues": "反馈问题",
     },
     en: {
@@ -169,7 +169,7 @@
       "dl.installer": "Download Installer (.exe)",
       "dl.portable": "Download Portable (.zip)",
       "dl.allReleases": "Browse all releases & checksums →",
-      "footer.license": "Released under the MITNC-1.0 License",
+      "footer.license": "Released under the GPL-3.0 License",
       "footer.issues": "Report an Issue",
     },
   };

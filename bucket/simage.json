@@ -3,7 +3,7 @@
   "description": "A fast, modern, GPU-accelerated image viewer built with Rust and GPUI.",
   "homepage": "https://github.com/lovebai/Simage",
   "license": {
-    "identifier": "MITNC-1.0",
+    "identifier": "GPL-3.0-only",
     "url": "https://github.com/lovebai/Simage/blob/main/LICENSE"
   },
   "architecture": {
