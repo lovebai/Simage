@@ -1579,6 +1579,41 @@ fn decode_via_external_cli(path: &Path, format_name: &str) -> Result<DecodedImag
     #[cfg(target_os = "windows")]
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+    // On macOS, use built-in `sips` (ImageIO) for native zero-dependency HEIC / RAW decoding
+    #[cfg(target_os = "macos")]
+    {
+        let tmp_png = std::env::temp_dir().join(format!(
+            "simage_sips_{}_{}.png",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        if let Ok(status) = Command::new("sips")
+            .args(["-s", "format", "png"])
+            .arg(path)
+            .arg("--out")
+            .arg(&tmp_png)
+            .status()
+        {
+            if status.success() && tmp_png.is_file() {
+                let loaded = std::fs::read(&tmp_png)
+                    .ok()
+                    .and_then(|b| image::load_from_memory_with_format(&b, ImageFormat::Png).ok());
+                let _ = std::fs::remove_file(&tmp_png);
+                if let Some(dyn_img) = loaded {
+                    return Ok(DecodedImage::from_single_rgba(
+                        dyn_img.into_rgba8(),
+                        format_name.to_string(),
+                        "RGBA8 (macOS sips)".to_string(),
+                    ));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tmp_png);
+    }
+
     // Try ImageMagick `magick` (probed once per process)
     if *HAS_MAGICK.get_or_init(|| has_external_cli("magick")) {
         let mut magick_cmd = Command::new("magick");

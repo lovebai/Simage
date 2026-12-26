@@ -3696,8 +3696,16 @@ impl ImageViewer {
             (true, false, false, "p") => self.open_print_preview(cx),
             (false, false, false, "f2") => self.open_rename_dialog(cx),
             (true, true, false, "b") => self.toggle_batch_export(cx),
-            (true, true, false, "t") => self.toggle_always_on_top(window, cx),
-            (true, true, false, "w") => self.set_current_as_wallpaper(cx),
+            (true, true, false, "t") => {
+                if cfg!(target_os = "windows") {
+                    self.toggle_always_on_top(window, cx);
+                }
+            }
+            (true, true, false, "w") => {
+                if cfg!(target_os = "windows") {
+                    self.set_current_as_wallpaper(cx);
+                }
+            }
             (true, false, false, "r") => self.rotate_right(cx),
             (true, false, false, "l") => self.rotate_left(cx),
             (true, false, false, "e") => self.reveal_current(cx),
@@ -3754,9 +3762,23 @@ impl ImageViewer {
             (false, _, false, "t") => self.toggle_theme(window, cx),
             (false, _, false, "s") | (false, _, false, "f12") => self.toggle_slideshow(window, cx),
             (false, _, false, "f5") => self.reload_current(window, cx),
-            (false, _, false, "f9") => self.fit_window_to_image(window, cx),
-            (false, _, false, "f10") => self.toggle_frameless_fit(window, cx),
-            (false, _, false, "f11") => self.toggle_frameless(window, cx),
+            (false, _, false, "f9") => {
+                if cfg!(target_os = "windows") {
+                    self.fit_window_to_image(window, cx);
+                }
+            }
+            (false, _, false, "f10") => {
+                if cfg!(target_os = "windows") {
+                    self.toggle_frameless_fit(window, cx);
+                }
+            }
+            (false, _, false, "f11") => {
+                if cfg!(target_os = "windows") {
+                    self.toggle_frameless(window, cx);
+                } else {
+                    window.toggle_fullscreen();
+                }
+            }
             (false, _, false, "delete") => self.request_trash_current(cx),
             (false, _, false, "f1") | (false, _, false, "?") => {
                 self.open_settings(SettingsTab::Shortcuts, window, cx)

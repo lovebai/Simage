@@ -59,6 +59,15 @@ impl PaperSize {
             Self::Letter => "Letter",
         }
     }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub const fn cups_media(self) -> &'static str {
+        match self {
+            Self::A4 => "A4",
+            Self::A3 => "A3",
+            Self::Letter => "Letter",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -342,7 +351,39 @@ pub fn list_printers() -> (Vec<String>, Option<String>) {
         (printers, default_printer)
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let mut printers = Vec::new();
+        let mut default_printer = None;
+        if let Ok(output) = Command::new("lpstat").arg("-a").output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                for line in text.lines() {
+                    if let Some(name) = line.split_whitespace().next() {
+                        if !name.is_empty() {
+                            printers.push(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(output) = Command::new("lpstat").arg("-d").output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(name) = text.split(':').nth(1).map(str::trim) {
+                    if !name.is_empty() {
+                        default_printer = Some(name.to_owned());
+                    }
+                }
+            }
+        }
+        if default_printer.is_none() {
+            default_printer = printers.first().cloned();
+        }
+        (printers, default_printer)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         (Vec::new(), None)
     }
@@ -525,9 +566,68 @@ $doc.Print()
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn dispatch_prepared_pages(pages: &[(PathBuf, bool)], settings: &PrintSettings) -> Result<()> {
+    let mut cmd = Command::new("lp");
+    if let Some(ref printer) = settings.printer {
+        if !printer.trim().is_empty() {
+            cmd.arg("-d").arg(printer);
+        }
+    }
+    cmd.arg("-n").arg(settings.copies.clamp(1, 99).to_string());
+    cmd.arg("-o")
+        .arg(format!("media={}", settings.paper.cups_media()));
+    if settings.orientation == PrintOrientation::Landscape {
+        cmd.arg("-o").arg("orientation-requested=4");
+    }
+    cmd.arg("-o").arg("fit-to-page");
+    cmd.arg("--");
+    for (p, _) in pages {
+        cmd.arg(p);
+    }
+
+    match cmd.output() {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = if stderr.trim().is_empty() {
+                format!("lp exit {}", output.status)
+            } else {
+                first_line_error(&stderr)
+            };
+            #[cfg(target_os = "macos")]
+            {
+                let mut open_cmd = Command::new("open");
+                open_cmd.args(["-a", "Preview"]);
+                for (p, _) in pages {
+                    open_cmd.arg(p);
+                }
+                if open_cmd.spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let mut lpr_cmd = Command::new("lpr");
+                lpr_cmd.arg("--");
+                for (p, _) in pages {
+                    lpr_cmd.arg(p);
+                }
+                if let Ok(out) = lpr_cmd.output() {
+                    if out.status.success() {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(anyhow!("{detail}"))
+        }
+        Err(err) => Err(anyhow!("Failed to launch CUPS lp: {err}")),
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn dispatch_prepared_pages(_pages: &[(PathBuf, bool)], _settings: &PrintSettings) -> Result<()> {
-    Err(anyhow!("Printing requires Windows"))
+    Err(anyhow!("Printing is not supported on this platform"))
 }
 
 /// Render the modern two-column WYSIWYG Print Preview & Batch Print modal overlay.
@@ -1199,23 +1299,27 @@ pub fn render_print_dialog_overlay(
                 .items_center()
                 .justify_between()
                 .child(
-                    div()
-                        .id("print-system-wizard")
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(theme.text_muted)
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(move |h| h.text_color(theme.text))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.print_dialog.open = false;
-                            this.print_current_image(cx);
-                        }))
-                        .child(s.print_system_wizard),
+                    div().when(cfg!(target_os = "windows"), |el| {
+                        el.child(
+                            div()
+                                .id("print-system-wizard")
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_xs()
+                                .text_color(theme.text_muted)
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |h| h.text_color(theme.text))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.print_dialog.open = false;
+                                    this.print_current_image(cx);
+                                }))
+                                .child(s.print_system_wizard),
+                        )
+                    }),
                 )
                 .child(
                     div()

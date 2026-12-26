@@ -174,32 +174,32 @@ fn render_sidebar(
     s: Strings,
     cx: &mut Context<ImageViewer>,
 ) -> impl IntoElement {
-    let nav_items = [
-        (
-            SettingsTab::General,
-            "icons/settings.svg",
-            s.settings_tab_general,
-            false,
-        ),
-        (
+    let mut nav_items: Vec<(SettingsTab, &'static str, &'static str, bool)> = vec![(
+        SettingsTab::General,
+        "icons/settings.svg",
+        s.settings_tab_general,
+        false,
+    )];
+    if cfg!(target_os = "windows") {
+        nav_items.push((
             SettingsTab::FileAssociations,
             "icons/open.svg",
             s.settings_tab_assoc,
             false,
-        ),
-        (
-            SettingsTab::Shortcuts,
-            "icons/help.svg",
-            s.settings_tab_shortcuts,
-            false,
-        ),
-        (
-            SettingsTab::About,
-            "icons/info.svg",
-            s.settings_tab_about,
-            has_update,
-        ),
-    ];
+        ));
+    }
+    nav_items.push((
+        SettingsTab::Shortcuts,
+        "icons/help.svg",
+        s.settings_tab_shortcuts,
+        false,
+    ));
+    nav_items.push((
+        SettingsTab::About,
+        "icons/info.svg",
+        s.settings_tab_about,
+        has_update,
+    ));
 
     div()
         .w(px(186.0))
@@ -499,28 +499,30 @@ fn render_general_tab(
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_checkerboard(cx))),
                 )
-                .child(
-                    toggle_row(
-                        "toggle-topmost",
-                        s.settings_always_on_top,
-                        viewer.always_on_top,
-                        theme,
+                .when(cfg!(target_os = "windows"), |el| {
+                    el.child(
+                        toggle_row(
+                            "toggle-topmost",
+                            s.settings_always_on_top,
+                            viewer.always_on_top,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_always_on_top(window, cx)
+                        })),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_always_on_top(window, cx)
-                    })),
-                )
-                .child(
-                    toggle_row(
-                        "toggle-frameless",
-                        s.settings_frameless_mode,
-                        viewer.frameless_mode,
-                        theme,
+                    .child(
+                        toggle_row(
+                            "toggle-frameless",
+                            s.settings_frameless_mode,
+                            viewer.frameless_mode,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_frameless(window, cx)
+                        })),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_frameless(window, cx)
-                    })),
-                )
+                })
                 .child(
                     toggle_row(
                         "toggle-zoom-lock",

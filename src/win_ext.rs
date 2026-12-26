@@ -1291,8 +1291,11 @@ mod imp {
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    use anyhow::Result;
+    use anyhow::{Result, anyhow};
     use gpui::Window;
+    use std::borrow::Cow;
+    use std::process::Command;
+
     pub fn ensure_com_initialized() {}
     pub fn raw_hwnd_from_window(_window: &Window) -> Option<isize> {
         None
@@ -1313,9 +1316,33 @@ mod imp {
         _frameless: bool,
     ) {
     }
-    pub fn copy_bgra_to_clipboard(_width: u32, _height: u32, _bgra: &[u8]) -> Result<()> {
-        Ok(())
+
+    pub fn copy_bgra_to_clipboard(width: u32, height: u32, bgra: &[u8]) -> Result<()> {
+        let needed = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| anyhow!("Image dimensions overflow"))?;
+        if width == 0 || height == 0 || bgra.len() < needed {
+            return Err(anyhow!("Invalid image buffer for clipboard"));
+        }
+        let mut rgba = Vec::with_capacity(needed);
+        for px in bgra[..needed].chunks_exact(4) {
+            rgba.push(px[2]);
+            rgba.push(px[1]);
+            rgba.push(px[0]);
+            rgba.push(px[3]);
+        }
+        let mut clipboard = arboard::Clipboard::new()
+            .map_err(|e| anyhow!("Clipboard unavailable: {}", e))?;
+        clipboard
+            .set_image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: Cow::Owned(rgba),
+            })
+            .map_err(|e| anyhow!("Failed to copy image: {}", e))
     }
+
     pub fn extract_shell_thumbnail_bgra(
         _path: &std::path::Path,
         _max_dim: u32,
@@ -1323,19 +1350,33 @@ mod imp {
         None
     }
     pub fn set_desktop_wallpaper(_path: &std::path::Path) -> Result<()> {
-        Ok(())
+        Err(anyhow!("Set desktop wallpaper is only supported on Windows"))
     }
     pub fn run_print_helper(_path: &std::path::Path, _doc_name: &str) -> Result<()> {
-        Err(anyhow::anyhow!("Printing is only implemented on Windows"))
+        Err(anyhow!("Windows print helper is only available on Windows"))
     }
     pub fn print_image_file(
         _path: &std::path::Path,
         _doc_name: &str,
         _fallback_rgba: Option<(u32, u32, Vec<u8>)>,
     ) -> Result<bool> {
-        Err(anyhow::anyhow!("Printing is only implemented on Windows"))
+        Err(anyhow!("Use built-in print preview on macOS/Linux"))
     }
-    pub fn open_url_in_browser(_url: &str) {}
+
+    pub fn open_url_in_browser(url: &str) {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("open").arg(url).spawn();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = Command::new("xdg-open").arg(url).spawn();
+        }
+    }
+
     pub fn open_windows_default_apps() {}
     pub fn register_context_menu() -> Result<()> {
         Ok(())
@@ -1355,11 +1396,90 @@ mod imp {
     pub fn unregister_windows_integration() -> Result<()> {
         Ok(())
     }
-    pub fn check_github_latest_release(_repo_api_url: &str) -> Result<super::ReleaseInfo> {
-        Err(anyhow::anyhow!("Not implemented on this platform"))
+
+    pub fn check_github_latest_release(repo_api_url: &str) -> Result<super::ReleaseInfo> {
+        const RELEASES_LATEST_WEB: &str = "https://github.com/lovebai/Simage/releases/latest";
+
+        let redirect_tag = Command::new("curl")
+            .args([
+                "-sSL",
+                "--max-time",
+                "10",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{url_effective}",
+                "-A",
+                "Simage-UpdateChecker",
+                RELEASES_LATEST_WEB,
+            ])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                let url = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                url.rsplit("/tag/")
+                    .next()
+                    .map(|s| s.trim_end_matches('/').to_string())
+            })
+            .filter(|t| !t.is_empty() && !t.contains("releases"));
+
+        if let Ok(output) = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "12",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "User-Agent: Simage-UpdateChecker",
+                repo_api_url,
+            ])
+            .output()
+        {
+            if output.status.success() {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+                    if let Some(tag_name) = val.get("tag_name").and_then(|v| v.as_str()) {
+                        let html_url = val
+                            .get("html_url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(RELEASES_LATEST_WEB)
+                            .to_string();
+                        let summary = val
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(tag_name)
+                            .to_string();
+                        return Ok(super::ReleaseInfo {
+                            tag_name: tag_name.to_string(),
+                            html_url,
+                            summary,
+                            installer_url: None,
+                            installer_name: None,
+                            sha256sums_url: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(tag) = redirect_tag {
+            return Ok(super::ReleaseInfo {
+                html_url: format!("https://github.com/lovebai/Simage/releases/tag/{}", tag),
+                summary: format!("Simage {}", tag),
+                tag_name: tag,
+                installer_url: None,
+                installer_name: None,
+                sha256sums_url: None,
+            });
+        }
+
+        Err(anyhow!("Unable to reach GitHub Releases"))
     }
+
     pub fn download_and_run_silent_upgrade(_info: &super::ReleaseInfo) -> Result<()> {
-        Err(anyhow::anyhow!("Not implemented on this platform"))
+        Err(anyhow!("Silent upgrade is only available on Windows"))
     }
     pub fn trim_process_working_set() {}
 }

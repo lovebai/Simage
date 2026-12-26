@@ -477,19 +477,21 @@ fn render_toolbar(
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.set_fit_to_window(cx))),
                 )
-                .child(
-                    icon_btn(
-                        "btn-winfit",
-                        "icons/window_fit.svg",
-                        s.window_fit,
-                        viewer.window_fit_mode,
-                        false,
-                        theme,
+                .when(cfg!(target_os = "windows"), |el| {
+                    el.child(
+                        icon_btn(
+                            "btn-winfit",
+                            "icons/window_fit.svg",
+                            s.window_fit,
+                            viewer.window_fit_mode,
+                            false,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.fit_window_to_image(window, cx)),
+                        ),
                     )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.fit_window_to_image(window, cx)),
-                    ),
-                )
+                })
                 .child(
                     icon_btn(
                         "btn-lock",
@@ -581,30 +583,32 @@ fn render_toolbar(
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
-                .child(
-                    icon_btn(
-                        "btn-pin",
-                        "icons/pin.svg",
-                        s.pin_top,
-                        viewer.always_on_top,
-                        false,
-                        theme,
+                .when(cfg!(target_os = "windows"), |el| {
+                    el.child(
+                        icon_btn(
+                            "btn-pin",
+                            "icons/pin.svg",
+                            s.pin_top,
+                            viewer.always_on_top,
+                            false,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_always_on_top(window, cx)),
+                        ),
                     )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_always_on_top(window, cx)),
-                    ),
-                )
-                .child(
-                    icon_btn(
-                        "btn-frameless",
-                        "icons/frameless.svg",
-                        s.frameless,
-                        viewer.frameless_mode,
-                        false,
-                        theme,
+                    .child(
+                        icon_btn(
+                            "btn-frameless",
+                            "icons/frameless.svg",
+                            s.frameless,
+                            viewer.frameless_mode,
+                            false,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_frameless(window, cx))),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_frameless(window, cx))),
-                )
+                })
                 .child(
                     icon_btn(
                         "btn-gallery",
@@ -3259,18 +3263,20 @@ fn render_context_menu(
                 ctx_menu_item("ctx-print", s.print, false, theme).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.close_context_menu(cx);
-                        this.print_current_image(cx);
+                        this.open_print_preview(cx);
                     },
                 )),
             )
-            .child(
-                ctx_menu_item("ctx-wallpaper", s.set_wallpaper, false, theme).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.close_context_menu(cx);
-                        this.set_current_as_wallpaper(cx);
-                    }),
-                ),
-            )
+            .when(cfg!(target_os = "windows"), |el| {
+                el.child(
+                    ctx_menu_item("ctx-wallpaper", s.set_wallpaper, false, theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.close_context_menu(cx);
+                            this.set_current_as_wallpaper(cx);
+                        }),
+                    ),
+                )
+            })
             .child(ctx_menu_sep(theme))
             .child(
                 ctx_menu_item("ctx-fit", s.fit, false, theme).on_click(cx.listener(
@@ -3288,14 +3294,16 @@ fn render_context_menu(
                     },
                 )),
             )
-            .child(
-                ctx_menu_item("ctx-winfit", s.window_fit, false, theme).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.close_context_menu(cx);
-                        this.fit_window_to_image(window, cx);
-                    },
-                )),
-            )
+            .when(cfg!(target_os = "windows"), |el| {
+                el.child(
+                    ctx_menu_item("ctx-winfit", s.window_fit, false, theme).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.close_context_menu(cx);
+                            this.fit_window_to_image(window, cx);
+                        },
+                    )),
+                )
+            })
         });
 
     let col_right = div()
@@ -3330,14 +3338,16 @@ fn render_context_menu(
             )
             .child(ctx_menu_sep(theme))
         })
-        .child(
-            ctx_menu_item("ctx-frameless", s.frameless, false, theme).on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.close_context_menu(cx);
-                    this.toggle_frameless(window, cx);
-                },
-            )),
-        )
+        .when(cfg!(target_os = "windows"), |el| {
+            el.child(
+                ctx_menu_item("ctx-frameless", s.frameless, false, theme).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.close_context_menu(cx);
+                        this.toggle_frameless(window, cx);
+                    },
+                )),
+            )
+        })
         .child(
             ctx_menu_item("ctx-pin", s.pin_top, false, theme).on_click(cx.listener(
                 |this, _, window, cx| {

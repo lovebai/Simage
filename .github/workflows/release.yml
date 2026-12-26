@@ -217,9 +217,116 @@ jobs:
             dist/*.exe
           if-no-files-found: error
 
+  build-macos:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-14
+            target: aarch64-apple-darwin
+            arch_suffix: arm64
+          - name: macOS x64
+            os: macos-13
+            target: x86_64-apple-darwin
+            arch_suffix: x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build Simage (Release)
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package DMG & tar.gz
+        run: |
+          chmod +x packaging/macos/package-dmg.sh
+          packaging/macos/package-dmg.sh "${{ steps.meta.outputs.tag }}" "${{ matrix.arch_suffix }}" "target/${{ matrix.target }}/release/simage"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch_suffix }}
+          path: |
+            dist/*.dmg
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  build-linux:
+    name: Build (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux GUI & GPUI system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config clang cmake \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev libfreetype6-dev libvulkan-dev libasound2-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x64
+
+      - name: Build Simage (Release)
+        run: cargo build --release
+
+      - name: Package DEB & tar.gz
+        run: |
+          chmod +x packaging/linux/package-deb.sh
+          packaging/linux/package-deb.sh "${{ steps.meta.outputs.tag }}" "target/release/simage"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-x64
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release & Scoop Manifest
-    needs: build-windows
+    needs: [build-windows, build-macos, build-linux]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -253,7 +360,7 @@ jobs:
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           $distRoot = "dist"
-          $files = Get-ChildItem -Path $distRoot -File | Where-Object { $_.Extension -in @(".zip", ".exe") } | Sort-Object Name
+          $files = Get-ChildItem -Path $distRoot -File | Where-Object { $_.Extension -in @(".zip", ".exe", ".dmg", ".deb", ".gz") } | Sort-Object Name
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($f.Name)"
@@ -281,6 +388,9 @@ jobs:
           files: |
             dist/*.zip
             dist/*.exe
+            dist/*.dmg
+            dist/*.deb
+            dist/*.tar.gz
             dist/SHA256SUMS.txt
 
       - name: Update Scoop Bucket manifest
