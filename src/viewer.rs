@@ -1,7 +1,7 @@
 use crate::config::AppConfig;
 use crate::i18n::{Language, Strings, tr};
 use crate::image_loader::{
-    CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache,
+    ColorAdjustments, CropRect, DecodedImage, ImageLruCache, ImageTransform, ThumbnailLruCache,
     can_overwrite_format, decode_image_file, decode_image_for_display, decode_thumbnail,
     ensure_save_extension, extract_single_frame_render_image, sample_bgra_pixel,
     save_rgba_to_path,
@@ -238,6 +238,8 @@ pub struct ImageViewer {
 
     // Transform & Viewport
     pub transform: ImageTransform,
+    pub color_adjust_mode: bool,
+    pub color_adjustments: ColorAdjustments,
     pub zoom_mode: ZoomMode,
     pub zoom_scale: f32,
     pub zoom_locked: bool,
@@ -353,6 +355,8 @@ impl ImageViewer {
             load_generation: 0,
             last_nav_dir: 0,
             transform: ImageTransform::default(),
+            color_adjust_mode: false,
+            color_adjustments: ColorAdjustments::default(),
             zoom_mode: ZoomMode::FitToWindow,
             zoom_scale: 1.0,
             pan_offset: Point::default(),
@@ -595,6 +599,7 @@ impl ImageViewer {
 
     pub fn has_unsaved_edits(&self) -> bool {
         !self.transform.is_identity()
+            || !self.color_adjustments.is_identity()
             || self.current.as_ref().is_some_and(|c| c.is_cropped)
             || (self.crop_mode && self.crop_selection.is_some())
             || self._crop_task.is_some()
@@ -646,6 +651,7 @@ impl ImageViewer {
 
         let is_proxy_unmodified = current.decoded.is_proxy && !current.is_cropped;
         let transform = self.transform;
+        let adjustments = self.color_adjustments;
         let crop_rect = if crop_only {
             let Some(rect) = self.crop_selection else {
                 let msg = self.s().toast_crop_empty;
@@ -670,7 +676,7 @@ impl ImageViewer {
                     } else {
                         decode_image_file(&save_path)?
                     };
-                    let rgba_to_save = if let Some(rect) = crop_rect {
+                    let mut rgba_to_save = if let Some(rect) = crop_rect {
                         let cropped = source
                             .cropped(transform, rect)
                             .ok_or_else(|| anyhow::anyhow!("Failed to crop image"))?;
@@ -682,6 +688,7 @@ impl ImageViewer {
                             .transformed_first_rgba(transform)
                             .ok_or_else(|| anyhow::anyhow!("Empty image"))?
                     };
+                    adjustments.apply_to_rgba_in_place(&mut rgba_to_save);
                     save_rgba_to_path(&rgba_to_save, &save_path)
                 })
                 .await;
@@ -703,6 +710,8 @@ impl ImageViewer {
                         viewer.crop_mode = false;
                         viewer.reset_crop_selection();
                         viewer.transform.reset();
+                        viewer.color_adjustments = ColorAdjustments::default();
+                        viewer.color_adjust_mode = false;
                         viewer.load_image(target_path.clone(), Some(window), cx);
                     }
 
@@ -748,6 +757,7 @@ impl ImageViewer {
             None
         };
 
+        let adjustments = self.color_adjustments;
         let decoded_opt = (!is_proxy_unmodified).then(|| current.decoded.clone());
 
         let default_name = current
@@ -806,7 +816,7 @@ impl ImageViewer {
                         } else {
                             decode_image_file(&source_path)?
                         };
-                        let rgba_to_save = if let Some(rect) = crop_rect {
+                        let mut rgba_to_save = if let Some(rect) = crop_rect {
                             let cropped = source
                                 .cropped(transform, rect)
                                 .ok_or_else(|| anyhow::anyhow!("Failed to crop image"))?;
@@ -818,6 +828,7 @@ impl ImageViewer {
                                 .transformed_first_rgba(transform)
                                 .ok_or_else(|| anyhow::anyhow!("Empty image"))?
                         };
+                        adjustments.apply_to_rgba_in_place(&mut rgba_to_save);
                         save_rgba_to_path(&rgba_to_save, &save_path)
                     })
                     .await;
@@ -922,6 +933,8 @@ impl ImageViewer {
         self.error_message = None;
         self.error_needs_heif_plugin = false;
         self.transform.reset();
+        self.color_adjustments = ColorAdjustments::default();
+        self.color_adjust_mode = false;
         self.pan_offset = Point::default();
         self.reset_crop_selection();
         self.picked_color = None;
@@ -1471,6 +1484,55 @@ impl ImageViewer {
         }
     }
 
+    // --- Light Color Adjustments ---
+
+    pub fn toggle_color_adjust_mode(&mut self, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            return;
+        }
+        self.color_adjust_mode = !self.color_adjust_mode;
+        if self.color_adjust_mode {
+            self.crop_mode = false;
+            self.color_picker_mode = false;
+        }
+        cx.notify();
+    }
+
+    pub fn adjust_brightness(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.color_adjustments.brightness =
+            (self.color_adjustments.brightness + delta).clamp(-100, 100);
+        self.apply_current_transform(cx);
+    }
+
+    pub fn adjust_contrast(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.color_adjustments.contrast =
+            (self.color_adjustments.contrast + delta).clamp(-100, 100);
+        self.apply_current_transform(cx);
+    }
+
+    pub fn adjust_saturation(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.color_adjustments.saturation =
+            (self.color_adjustments.saturation + delta).clamp(-100, 100);
+        self.apply_current_transform(cx);
+    }
+
+    pub fn toggle_grayscale(&mut self, cx: &mut Context<Self>) {
+        self.color_adjustments.grayscale = !self.color_adjustments.grayscale;
+        self.apply_current_transform(cx);
+    }
+
+    pub fn toggle_invert(&mut self, cx: &mut Context<Self>) {
+        self.color_adjustments.invert = !self.color_adjustments.invert;
+        self.apply_current_transform(cx);
+    }
+
+    pub fn reset_color_adjustments(&mut self, cx: &mut Context<Self>) {
+        if !self.color_adjustments.is_identity() {
+            self.color_adjustments = ColorAdjustments::default();
+            self.apply_current_transform(cx);
+        }
+    }
+
     // --- Transforms & Crop ---
 
     fn apply_current_transform(&mut self, cx: &mut Context<Self>) {
@@ -1478,6 +1540,7 @@ impl ImageViewer {
         let transform_gen = self.transform_generation;
         let load_gen = self.load_generation;
         let transform = self.transform;
+        let adjustments = self.color_adjustments;
 
         let Some(current) = &self.current else {
             return;
@@ -1486,15 +1549,17 @@ impl ImageViewer {
             .saturating_mul(current.decoded.render_height as usize)
             .saturating_mul(current.decoded.info.frame_count.max(1));
 
-        // Fast path for small single-frame images or identity transform
-        if transform.is_identity()
+        // Fast path for small single-frame images or identity transform + adjustments
+        if (transform.is_identity() && adjustments.is_identity())
             || (current.decoded.info.frame_count <= 1 && total_pixels <= 4_000_000)
         {
             self._transform_task = None;
             if let Some(current) = &mut self.current {
                 let old_img = current.render_image.clone();
                 let base_id = current.decoded.render_image.id;
-                let (render_image, w, h) = current.decoded.with_transform(transform);
+                let (render_image, w, h) = current
+                    .decoded
+                    .with_transform_and_adjustments(transform, adjustments);
                 current.render_image = render_image;
                 current.display_width = w;
                 current.display_height = h;
@@ -1516,7 +1581,9 @@ impl ImageViewer {
         self._transform_task = Some(cx.spawn(async move |this, cx| {
             let (render_image, w, h) = cx
                 .background_executor()
-                .spawn(async move { decoded.with_transform(transform) })
+                .spawn(async move {
+                    decoded.with_transform_and_adjustments(transform, adjustments)
+                })
                 .await;
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.transform_generation != transform_gen
@@ -2914,6 +2981,7 @@ impl ImageViewer {
             (false, _, false, "v") => self.flip_vertical(cx),
             (false, _, false, "c") => self.toggle_crop_mode(cx),
             (false, _, false, "k") => self.toggle_color_picker(cx),
+            (false, _, false, "e") => self.toggle_color_adjust_mode(cx),
             (false, _, false, "b") => self.toggle_checkerboard(cx),
             (false, _, false, "g") => self.toggle_gallery(cx),
             (false, _, false, "i") => self.toggle_info(cx),

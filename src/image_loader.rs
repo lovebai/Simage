@@ -47,6 +47,87 @@ impl ImageTransform {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ColorAdjustments {
+    /// Brightness delta in `-100..=100` (0 = unchanged)
+    pub brightness: i16,
+    /// Contrast delta in `-100..=100` (0 = unchanged)
+    pub contrast: i16,
+    /// Saturation delta in `-100..=100` (0 = unchanged)
+    pub saturation: i16,
+    pub grayscale: bool,
+    pub invert: bool,
+}
+
+impl ColorAdjustments {
+    pub fn is_identity(&self) -> bool {
+        self.brightness == 0
+            && self.contrast == 0
+            && self.saturation == 0
+            && !self.grayscale
+            && !self.invert
+    }
+
+    pub fn apply_to_bgra_in_place(&self, img: &mut RgbaImage) {
+        self.apply_channels_in_place(img, true);
+    }
+
+    pub fn apply_to_rgba_in_place(&self, img: &mut RgbaImage) {
+        self.apply_channels_in_place(img, false);
+    }
+
+    fn apply_channels_in_place(&self, img: &mut RgbaImage, is_bgra: bool) {
+        if self.is_identity() {
+            return;
+        }
+        let b_delta = self.brightness.clamp(-100, 100) as f32 * 2.55;
+        let c_norm = (100.0 + self.contrast.clamp(-100, 100) as f32) / 100.0;
+        let c_factor = c_norm * c_norm;
+        let s_factor = (100.0 + self.saturation.clamp(-100, 100) as f32) / 100.0;
+        let do_b = self.brightness != 0;
+        let do_c = self.contrast != 0;
+        let do_s = self.saturation != 0 && !self.grayscale;
+
+        let (ri, gi, bi) = if is_bgra { (2, 1, 0) } else { (0, 1, 2) };
+        for px in img.as_mut().chunks_exact_mut(4) {
+            let mut r = px[ri] as f32;
+            let mut g = px[gi] as f32;
+            let mut b = px[bi] as f32;
+
+            if do_b {
+                r += b_delta;
+                g += b_delta;
+                b += b_delta;
+            }
+            if do_c {
+                r = (r - 128.0) * c_factor + 128.0;
+                g = (g - 128.0) * c_factor + 128.0;
+                b = (b - 128.0) * c_factor + 128.0;
+            }
+            if self.grayscale {
+                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                r = luma;
+                g = luma;
+                b = luma;
+            } else if do_s {
+                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                r = luma + (r - luma) * s_factor;
+                g = luma + (g - luma) * s_factor;
+                b = luma + (b - luma) * s_factor;
+            }
+            if self.invert {
+                r = 255.0 - r.clamp(0.0, 255.0);
+                g = 255.0 - g.clamp(0.0, 255.0);
+                b = 255.0 - b.clamp(0.0, 255.0);
+            }
+
+            px[ri] = r.clamp(0.0, 255.0).round() as u8;
+            px[gi] = g.clamp(0.0, 255.0).round() as u8;
+            px[bi] = b.clamp(0.0, 255.0).round() as u8;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CropRect {
     pub x: u32,
@@ -277,8 +358,17 @@ impl DecodedImage {
     /// Build a transformed `RenderImage` directly in BGRA space (zero channel swaps, zero extra clone).
     /// Returns `(render_image, logical_width, logical_height)`.
     pub fn with_transform(&self, transform: ImageTransform) -> (Arc<RenderImage>, u32, u32) {
+        self.with_transform_and_adjustments(transform, ColorAdjustments::default())
+    }
+
+    /// Build a transformed + color-adjusted `RenderImage` directly in BGRA space.
+    pub fn with_transform_and_adjustments(
+        &self,
+        transform: ImageTransform,
+        adjustments: ColorAdjustments,
+    ) -> (Arc<RenderImage>, u32, u32) {
         let (log_w, log_h) = self.logical_size_with_transform(transform);
-        if transform.is_identity() {
+        if transform.is_identity() && adjustments.is_identity() {
             return (self.render_image.clone(), log_w, log_h);
         }
 
@@ -290,7 +380,14 @@ impl DecodedImage {
                 continue;
             };
             let delay = self.render_image.delay(i);
-            let bgra_out = transform_image_owned(bgra, transform);
+            let mut bgra_out = if transform.is_identity() {
+                bgra
+            } else {
+                transform_image_owned(bgra, transform)
+            };
+            if !adjustments.is_identity() {
+                adjustments.apply_to_bgra_in_place(&mut bgra_out);
+            }
             frames.push(Frame::from_parts(bgra_out, 0, 0, delay));
         }
 
@@ -2151,5 +2248,27 @@ mod tests {
         assert!((px[1] as i16 - 50).abs() <= 1);
         assert!((px[2] as i16 - 60).abs() <= 1);
         assert_eq!(px[3], 200);
+    }
+
+    #[test]
+    fn test_color_adjustments_invert_and_grayscale() {
+        let mut rgba = RgbaImage::from_pixel(2, 2, image::Rgba([200, 100, 50, 255]));
+        let inv = ColorAdjustments {
+            invert: true,
+            ..Default::default()
+        };
+        inv.apply_to_rgba_in_place(&mut rgba);
+        assert_eq!(rgba.get_pixel(0, 0).0, [55, 155, 205, 255]);
+
+        let mut rgba2 = RgbaImage::from_pixel(2, 2, image::Rgba([200, 100, 50, 255]));
+        let gray = ColorAdjustments {
+            grayscale: true,
+            ..Default::default()
+        };
+        gray.apply_to_rgba_in_place(&mut rgba2);
+        let p = rgba2.get_pixel(0, 0).0;
+        assert_eq!(p[0], p[1]);
+        assert_eq!(p[1], p[2]);
+        assert_eq!(p[3], 255);
     }
 }

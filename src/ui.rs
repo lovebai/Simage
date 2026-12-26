@@ -505,6 +505,16 @@ fn render_toolbar(
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_color_picker(cx))),
                 )
                 .child(
+                    text_btn(
+                        "btn-color-adjust",
+                        "◐",
+                        s.adjust_title,
+                        viewer.color_adjust_mode || !viewer.color_adjustments.is_identity(),
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_color_adjust_mode(cx))),
+                )
+                .child(
                     icon_btn(
                         "btn-checker",
                         "icons/grid.svg",
@@ -793,6 +803,10 @@ fn render_canvas(
         // Floating Color Picker HUD
         .when(viewer.color_picker_mode, |el| {
             el.child(render_color_picker_hud(viewer, theme, s, cx))
+        })
+        // Floating Color Adjustments HUD
+        .when(viewer.color_adjust_mode, |el| {
+            el.child(render_color_adjust_hud(viewer, theme, s, cx))
         })
         // Floating Crop Action Bar
         .when(viewer.crop_mode, |el| {
@@ -1218,6 +1232,222 @@ fn render_canvas_content(
                 ),
         )
         .into_any_element()
+}
+
+fn render_color_adjust_hud(
+    viewer: &ImageViewer,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    let adj = viewer.color_adjustments;
+    let stepper = |id_prefix: &'static str,
+                   label: &'static str,
+                   val: i16,
+                   on_minus: Box<dyn Fn(&mut ImageViewer, &gpui::ClickEvent, &mut Window, &mut Context<ImageViewer>)>,
+                   on_plus: Box<dyn Fn(&mut ImageViewer, &gpui::ClickEvent, &mut Window, &mut Context<ImageViewer>)>| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(div().text_xs().text_color(theme.text_muted).child(label))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id((id_prefix, 0u32))
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(4.0))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(theme.text)
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|h| h.bg(theme.surface_hover))
+                            .on_click(cx.listener(move |this, ev, win, cx| on_minus(this, ev, win, cx)))
+                            .child("-"),
+                    )
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .text_center()
+                            .text_xs()
+                            .text_color(if val != 0 { theme.accent } else { theme.text })
+                            .child(format!("{:+}", val)),
+                    )
+                    .child(
+                        div()
+                            .id((id_prefix, 1u32))
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(4.0))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(theme.text)
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|h| h.bg(theme.surface_hover))
+                            .on_click(cx.listener(move |this, ev, win, cx| on_plus(this, ev, win, cx)))
+                            .child("+"),
+                    ),
+            )
+    };
+
+    div()
+        .absolute()
+        .top(px(14.0))
+        .right(px(14.0))
+        .w(px(230.0))
+        .p(px(12.0))
+        .rounded(px(10.0))
+        .bg(theme.panel_bg)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(s.adjust_title),
+                )
+                .child(
+                    div()
+                        .id("adjust-close-btn")
+                        .px(px(4.0))
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|h| h.text_color(theme.text))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_color_adjust_mode(cx)))
+                        .child("✕"),
+                ),
+        )
+        .child(stepper(
+            "adj-bright",
+            s.adjust_brightness,
+            adj.brightness,
+            Box::new(|this, _, _, cx| this.adjust_brightness(-10, cx)),
+            Box::new(|this, _, _, cx| this.adjust_brightness(10, cx)),
+        ))
+        .child(stepper(
+            "adj-contrast",
+            s.adjust_contrast,
+            adj.contrast,
+            Box::new(|this, _, _, cx| this.adjust_contrast(-10, cx)),
+            Box::new(|this, _, _, cx| this.adjust_contrast(10, cx)),
+        ))
+        .child(stepper(
+            "adj-sat",
+            s.adjust_saturation,
+            adj.saturation,
+            Box::new(|this, _, _, cx| this.adjust_saturation(-10, cx)),
+            Box::new(|this, _, _, cx| this.adjust_saturation(10, cx)),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .pt(px(2.0))
+                .child(
+                    div()
+                        .id("adj-grayscale")
+                        .flex_1()
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(if adj.grayscale { theme.accent_soft } else { theme.surface })
+                        .border_1()
+                        .border_color(if adj.grayscale { theme.accent } else { theme.border })
+                        .text_center()
+                        .text_xs()
+                        .text_color(if adj.grayscale { theme.accent } else { theme.text })
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_grayscale(cx)))
+                        .child(s.adjust_grayscale),
+                )
+                .child(
+                    div()
+                        .id("adj-invert")
+                        .flex_1()
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(if adj.invert { theme.accent_soft } else { theme.surface })
+                        .border_1()
+                        .border_color(if adj.invert { theme.accent } else { theme.border })
+                        .text_center()
+                        .text_xs()
+                        .text_color(if adj.invert { theme.accent } else { theme.text })
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_invert(cx)))
+                        .child(s.adjust_invert),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .pt(px(2.0))
+                .child(
+                    div()
+                        .id("adj-reset")
+                        .flex_1()
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_center()
+                        .text_xs()
+                        .text_color(theme.text)
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|h| h.bg(theme.surface_hover))
+                        .on_click(cx.listener(|this, _, _, cx| this.reset_color_adjustments(cx)))
+                        .child(s.adjust_reset),
+                )
+                .child(
+                    div()
+                        .id("adj-save-as")
+                        .flex_1()
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(theme.accent)
+                        .text_center()
+                        .text_xs()
+                        .text_color(gpui::white())
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_as_dialog(false, window, cx)
+                        }))
+                        .child(s.save_as),
+                ),
+        )
 }
 
 fn render_crop_bar(

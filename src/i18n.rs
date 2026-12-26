@@ -216,6 +216,15 @@ pub struct Strings {
     pub picker_copy_rgb: &'static str,
     pub picker_copy_hsl: &'static str,
 
+    // Color adjustment panel
+    pub adjust_title: &'static str,
+    pub adjust_brightness: &'static str,
+    pub adjust_contrast: &'static str,
+    pub adjust_saturation: &'static str,
+    pub adjust_grayscale: &'static str,
+    pub adjust_invert: &'static str,
+    pub adjust_reset: &'static str,
+
     // Save overwrite confirm dialog
     pub save_confirm_title: &'static str,
     pub save_confirm_desc: &'static str,
@@ -448,6 +457,13 @@ pub fn tr(lang: Language) -> Strings {
             picker_copy_hex: "复制 HEX",
             picker_copy_rgb: "复制 RGB",
             picker_copy_hsl: "复制 HSL",
+            adjust_title: "色彩调节",
+            adjust_brightness: "亮度",
+            adjust_contrast: "对比度",
+            adjust_saturation: "饱和度",
+            adjust_grayscale: "灰度",
+            adjust_invert: "反色",
+            adjust_reset: "重置",
 
             save_confirm_title: "确认覆盖原图",
             save_confirm_desc: "保存操作将直接覆盖原始图片文件且无法撤销，确定要继续吗？",
@@ -672,6 +688,13 @@ pub fn tr(lang: Language) -> Strings {
             picker_copy_hex: "Copy HEX",
             picker_copy_rgb: "Copy RGB",
             picker_copy_hsl: "Copy HSL",
+            adjust_title: "Color Adjust",
+            adjust_brightness: "Brightness",
+            adjust_contrast: "Contrast",
+            adjust_saturation: "Saturation",
+            adjust_grayscale: "Grayscale",
+            adjust_invert: "Invert",
+            adjust_reset: "Reset",
 
             save_confirm_title: "Overwrite Original Image",
             save_confirm_desc: "This will directly overwrite the original image file and cannot be undone. Continue?",
