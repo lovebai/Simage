@@ -13,13 +13,15 @@ use crate::library::{
     ExifInfo, FileMetadataInfo, ImageLibrary, SortBy, SortOrder, read_exif_info,
     reveal_in_file_manager,
 };
-use crate::settings::{SettingsTab, SettingsWindow};
+use crate::settings::{
+    APP_VERSION, GITHUB_LATEST_RELEASE_API, SettingsModalState, SettingsTab, UpdateState,
+};
 use crate::theme::{Theme, ThemeMode};
 use crate::win_ext;
 use gpui::{
-    AppContext, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent,
-    Size, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size,
+    ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollEvent, Size, Task,
+    Window, px,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -273,8 +275,7 @@ pub struct ImageViewer {
     pub show_toolbar: bool,
     pub show_gallery: bool,
     pub show_info: bool,
-    pub settings_window: Option<WindowHandle<SettingsWindow>>,
-    pub settings_opening: bool,
+    pub settings_modal: SettingsModalState,
     pub pending_save_confirm: Option<bool>,
     pub pending_delete_confirm: bool,
     pub pending_close_confirm: bool,
@@ -387,8 +388,7 @@ impl ImageViewer {
             crop_selection: None,
             color_picker_mode: false,
             picked_color: None,
-            settings_window: None,
-            settings_opening: false,
+            settings_modal: SettingsModalState::default(),
             pending_save_confirm: None,
             pending_delete_confirm: false,
             pending_close_confirm: false,
@@ -467,11 +467,6 @@ impl ImageViewer {
                         return;
                     }
                     v.persist_config(Some(window));
-                    if let Some(settings_win) = v.settings_window.take() {
-                        let _ = settings_win.update(cx, |_, win, _| {
-                            win.remove_window();
-                        });
-                    }
                 });
             }
             if allow_close {
@@ -1335,7 +1330,6 @@ impl ImageViewer {
         self.installing_heif_plugin = true;
         let msg = self.s().heif_installing;
         self.show_toast(msg, cx);
-        self.sync_settings_window(cx);
         cx.notify();
 
         self._heif_install_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1351,14 +1345,12 @@ impl ImageViewer {
                         viewer.error_needs_heif_plugin = false;
                         let ok_msg = viewer.s().heif_install_ok;
                         viewer.show_toast(ok_msg, cx);
-                        viewer.sync_settings_window(cx);
                         if viewer.library.current_path().is_some() {
                             viewer.reload_current(window, cx);
                         }
                     }
                     Err(err) => {
                         viewer.show_toast(format!("{}", err), cx);
-                        viewer.sync_settings_window(cx);
                     }
                 }
                 cx.notify();
@@ -2566,7 +2558,6 @@ impl ImageViewer {
         .detach();
 
         self.persist_config(None);
-        self.sync_settings_window(cx);
         self.show_toast(toast_msg, cx);
         cx.notify();
     }
@@ -2992,84 +2983,190 @@ impl ImageViewer {
     pub fn open_settings(
         &mut self,
         initial_tab: SettingsTab,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let language = self.language;
-        let theme_mode = self.theme_mode;
-        if let Some(handle) = self.settings_window {
-            let res = handle.update(cx, |settings, win, cx| {
-                settings.set_tab(initial_tab, cx);
-                settings.sync_from_viewer(language, theme_mode, win, cx);
-                win.activate_window();
-            });
-            if res.is_ok() {
-                return;
-            }
-            self.settings_window = None;
+        if self.settings_modal.open && self.settings_modal.active_tab == initial_tab {
+            self.settings_modal.open = false;
+        } else {
+            self.settings_modal.active_tab = initial_tab;
+            self.settings_modal.open = true;
+            self.context_menu_pos = None;
         }
+        cx.notify();
+    }
 
-        if self.settings_opening {
-            return;
+    pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_modal.open {
+            self.settings_modal.open = false;
+            cx.notify();
         }
-        self.settings_opening = true;
+    }
 
-        let title = self.s().settings_window_title;
-        let is_dark = theme_mode == ThemeMode::Dark;
-        let viewer_weak = cx.entity().downgrade();
-        let main_window = window.window_handle();
-        let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+    pub fn settings_toggle_toolbar(&mut self, cx: &mut Context<Self>) {
+        self.show_toolbar = !self.show_toolbar;
+        self.persist_config(None);
+        cx.notify();
+    }
 
-        let open_task = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    ..Default::default()
-                }),
-                window_min_size: Some(size(px(600.0), px(440.0))),
-                ..Default::default()
-            },
-            move |win, cx| {
-                cx.new(|cx| {
-                    SettingsWindow::new(viewer_weak, main_window, initial_tab, is_dark, win, cx)
-                })
-            },
-        );
+    pub fn settings_toggle_extension(&mut self, ext: &str, cx: &mut Context<Self>) {
+        if let Some(pos) = self
+            .config
+            .associated_extensions
+            .iter()
+            .position(|e| e.eq_ignore_ascii_case(ext))
+        {
+            self.config.associated_extensions.remove(pos);
+        } else {
+            self.config.associated_extensions.push(ext.to_string());
+        }
+        self.persist_config(None);
+        cx.notify();
+    }
 
+    pub fn settings_select_all_extensions(&mut self, cx: &mut Context<Self>) {
+        self.config.associated_extensions = crate::config::DEFAULT_ASSOCIATED_EXTENSIONS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        self.persist_config(None);
+        cx.notify();
+    }
+
+    pub fn settings_clear_all_extensions(&mut self, cx: &mut Context<Self>) {
+        self.config.associated_extensions.clear();
+        self.persist_config(None);
+        cx.notify();
+    }
+
+    pub fn settings_register_associations(&mut self, cx: &mut Context<Self>) {
+        let exts = self.config.associated_extensions.clone();
+        let ok_msg = self.s().toast_assoc_ok;
         cx.spawn(async move |this, cx| {
-            let res = open_task.await;
-            let _ = this.update(cx, |viewer, _cx| {
-                viewer.settings_opening = false;
-                if let Ok(handle) = res {
-                    viewer.settings_window = Some(handle);
-                }
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::register_file_associations(&exts) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match res {
+                Ok(()) => viewer.show_toast(ok_msg, cx),
+                Err(e) => viewer.show_toast(format!("Error: {}", e), cx),
             });
         })
         .detach();
     }
 
-    fn sync_settings_window(&mut self, cx: &mut Context<Self>) {
-        let Some(handle) = self.settings_window else {
-            return;
-        };
-        let language = self.language;
-        let theme_mode = self.theme_mode;
-        let viewer_weak = cx.entity().downgrade();
-        // Defer cross-window entity update until after the current event/update lease ends,
-        // preventing GPUI double-lease panics when SettingsWindow <-> ImageViewer sync each other.
-        cx.defer(move |cx| {
-            if handle
-                .update(cx, |settings, win, cx| {
-                    settings.sync_from_viewer(language, theme_mode, win, cx);
+    pub fn settings_unregister_associations(&mut self, cx: &mut Context<Self>) {
+        let ok_msg = self.s().toast_assoc_removed;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::unregister_file_associations() })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match res {
+                Ok(()) => viewer.show_toast(ok_msg, cx),
+                Err(e) => viewer.show_toast(format!("Error: {}", e), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn settings_register_context_menu(&mut self, cx: &mut Context<Self>) {
+        let ok_msg = self.s().toast_ctx_menu_ok;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::register_context_menu() })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match res {
+                Ok(()) => viewer.show_toast(ok_msg, cx),
+                Err(e) => viewer.show_toast(format!("Error: {}", e), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn settings_unregister_context_menu(&mut self, cx: &mut Context<Self>) {
+        let ok_msg = self.s().toast_ctx_menu_removed;
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::unregister_context_menu() })
+                .await;
+            let _ = this.update(cx, |viewer, cx| match res {
+                Ok(()) => viewer.show_toast(ok_msg, cx),
+                Err(e) => viewer.show_toast(format!("Error: {}", e), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn settings_uninstall_heif_plugin(&mut self, cx: &mut Context<Self>) {
+        let ok_msg = self.s().heif_uninstall_ok;
+        match crate::heif_codec::uninstall_heif_plugin() {
+            Ok(()) => self.show_toast(ok_msg, cx),
+            Err(e) => self.show_toast(format!("Error: {}", e), cx),
+        }
+        cx.notify();
+    }
+
+    pub fn settings_check_for_updates(&mut self, cx: &mut Context<Self>) {
+        self.settings_modal.update_state = UpdateState::Checking;
+        cx.notify();
+
+        self.settings_modal._update_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    win_ext::check_github_latest_release(GITHUB_LATEST_RELEASE_API)
                 })
-                .is_err()
-            {
-                let _ = viewer_weak.update(cx, |viewer, _| {
-                    viewer.settings_window = None;
-                });
-            }
-        });
+                .await;
+
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.settings_modal.update_state = match res {
+                    Ok(info) => {
+                        if win_ext::is_newer_version(APP_VERSION, &info.tag_name) {
+                            UpdateState::UpdateAvailable(info)
+                        } else {
+                            UpdateState::UpToDate {
+                                latest_tag: info.tag_name,
+                            }
+                        }
+                    }
+                    Err(e) => UpdateState::Failed(format!("{}", e)),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn settings_start_silent_upgrade(
+        &mut self,
+        info: win_ext::ReleaseInfo,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_modal.update_state = UpdateState::Downloading;
+        cx.notify();
+
+        self.settings_modal._update_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { win_ext::download_and_run_silent_upgrade(&info) })
+                .await;
+
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.settings_modal.update_state = match res {
+                    Ok(()) => UpdateState::Launched,
+                    Err(e) => UpdateState::Failed(format!("{}", e)),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn settings_copy_repo_url(&mut self, cx: &mut Context<Self>) {
+        let msg = self.s().settings_copied_url;
+        cx.write_to_clipboard(ClipboardItem::new_string(GITHUB_REPO_URL.to_string()));
+        self.show_toast(msg, cx);
     }
 
     pub fn request_close_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3092,11 +3189,6 @@ impl ImageViewer {
         self.pending_close_confirm = false;
         self.force_closing = true;
         self.persist_config(Some(window));
-        if let Some(settings_win) = self.settings_window.take() {
-            let _ = settings_win.update(cx, |_, win, _| {
-                win.remove_window();
-            });
-        }
         window.remove_window();
         cx.quit();
     }
@@ -3168,7 +3260,6 @@ impl ImageViewer {
     pub fn toggle_checkerboard(&mut self, cx: &mut Context<Self>) {
         self.show_checkerboard = !self.show_checkerboard;
         self.persist_config(None);
-        self.sync_settings_window(cx);
         cx.notify();
     }
 
@@ -3180,7 +3271,6 @@ impl ImageViewer {
             self.clear_thumbnails(None, cx);
         }
         self.persist_config(None);
-        self.sync_settings_window(cx);
         cx.notify();
     }
 
@@ -3194,7 +3284,6 @@ impl ImageViewer {
         self.theme_mode = self.theme_mode.toggle();
         win_ext::set_window_dark_mode(window, self.theme_mode == ThemeMode::Dark);
         self.persist_config(Some(window));
-        self.sync_settings_window(cx);
         let label = match self.theme_mode {
             ThemeMode::Dark => self.s().theme_dark,
             ThemeMode::Light => self.s().theme_light,
@@ -3206,7 +3295,6 @@ impl ImageViewer {
     pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
         self.language = self.language.toggle();
         self.persist_config(None);
-        self.sync_settings_window(cx);
         let msg = self.s().toast_lang_switched;
         self.show_toast(msg, cx);
         cx.notify();
@@ -3224,6 +3312,14 @@ impl ImageViewer {
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         let shift = event.keystroke.modifiers.shift;
         let alt = event.keystroke.modifiers.alt;
+
+        // Handle Settings modal Escape / Ctrl+,
+        if self.settings_modal.open {
+            if key == "escape" || (ctrl && (key == "," || key == "w")) {
+                self.close_settings(cx);
+            }
+            return;
+        }
 
         // Handle inline Rename modal keys first
         if self.rename_open {

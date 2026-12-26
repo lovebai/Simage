@@ -161,6 +161,12 @@ pub fn render_viewer(
         .when(viewer.print_preview_open, |el| {
             el.child(render_print_preview_overlay(viewer, theme, s, cx))
         })
+        // 12. In-window Settings Modal Overlay
+        .when(viewer.settings_modal.open, |el| {
+            el.child(crate::settings::render_settings_overlay(
+                viewer, vp, theme, s, cx,
+            ))
+        })
 }
 
 struct ToolbarTooltip {
