@@ -281,6 +281,14 @@ pub struct ImageViewer {
     pub batch_export_open: bool,
     pub batch_export_opts: BatchExportOptions,
     pub batch_export_running: bool,
+    pub rename_open: bool,
+    pub rename_input: String,
+    pub rename_ext: String,
+    pub print_preview_open: bool,
+    pub print_all_in_folder: bool,
+    pub print_fit_cover: bool,
+    pub print_margin_idx: u8,
+    pub print_running: bool,
     pub force_closing: bool,
     pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
@@ -387,6 +395,14 @@ impl ImageViewer {
             batch_export_open: false,
             batch_export_opts: BatchExportOptions::default(),
             batch_export_running: false,
+            rename_open: false,
+            rename_input: String::new(),
+            rename_ext: String::new(),
+            print_preview_open: false,
+            print_all_in_folder: false,
+            print_fit_cover: false,
+            print_margin_idx: 0,
+            print_running: false,
             force_closing: false,
             context_menu_pos: None,
             frameless_mode: initial_frameless,
@@ -1491,6 +1507,209 @@ impl ImageViewer {
                     extract_single_frame_render_image(&current.render_image, self.anim_frame_index);
             }
         }
+    }
+
+    // --- Inline Filename Rename (F2 / Double-click filename) ---
+
+    pub fn open_rename_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        let stem = current
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let ext = current
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| format!(".{}", s))
+            .unwrap_or_default();
+        self.rename_input = stem;
+        self.rename_ext = ext;
+        self.rename_open = true;
+        cx.notify();
+    }
+
+    pub fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.rename_open = false;
+        cx.notify();
+    }
+
+    pub fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old_path) = self.current.as_ref().map(|c| c.path.clone()) else {
+            self.rename_open = false;
+            cx.notify();
+            return;
+        };
+        let stem = self.rename_input.trim();
+        let invalid = stem.is_empty()
+            || stem.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
+        if invalid {
+            let msg = self.s().toast_rename_invalid;
+            self.show_toast(msg, cx);
+            return;
+        }
+        let new_name = format!("{}{}", stem, self.rename_ext);
+        let Some(parent) = old_path.parent() else {
+            return;
+        };
+        let new_path = parent.join(&new_name);
+        if new_path == old_path {
+            self.rename_open = false;
+            cx.notify();
+            return;
+        }
+        if new_path.exists() {
+            let msg = self.s().toast_rename_exists;
+            self.show_toast(msg, cx);
+            return;
+        }
+        if let Err(e) = std::fs::rename(&old_path, &new_path) {
+            self.show_toast(format!("Rename failed: {}", e), cx);
+            return;
+        }
+
+        self.rename_open = false;
+        if let Some(cached) = self.cache.remove(&old_path) {
+            self.cache.insert(new_path.clone(), cached);
+        }
+        if let Some(thumb) = self.thumbnails.remove(&old_path) {
+            self.thumbnails.insert(new_path.clone(), thumb);
+        }
+        if let Some(meta) = self.meta_cache.remove(&old_path) {
+            self.meta_cache.insert(new_path.clone(), meta);
+        }
+        for f in &mut self.library.files {
+            if *f == old_path {
+                *f = new_path.clone();
+                break;
+            }
+        }
+        if let Some(current) = &mut self.current {
+            current.path = new_path.clone();
+            current.file_meta = FileMetadataInfo::from_path(&new_path);
+        }
+        window.set_window_title(&format!("{} — Simage", new_name));
+        let msg = format!("{}: {}", self.s().toast_renamed, new_name);
+        self.show_toast(msg, cx);
+        cx.notify();
+    }
+
+    // --- Built-in Print Preview & Multi-page Print ---
+
+    pub fn open_print_preview(&mut self, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            return;
+        }
+        self.print_preview_open = true;
+        self.print_all_in_folder = false;
+        cx.notify();
+    }
+
+    pub fn close_print_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.print_running {
+            self.print_preview_open = false;
+            cx.notify();
+        }
+    }
+
+    pub fn execute_print_preview(&mut self, cx: &mut Context<Self>) {
+        if self.print_running {
+            return;
+        }
+        let Some(current) = &self.current else {
+            return;
+        };
+        let print_all = self.print_all_in_folder;
+        let fit_cover = self.print_fit_cover;
+        let margin_ratio = match self.print_margin_idx {
+            1 => 0.03f32,
+            2 => 0.0f32,
+            _ => 0.06f32,
+        };
+        let doc_name = if print_all {
+            format!("Simage Batch ({} pages)", self.library.len())
+        } else {
+            current.file_meta.file_name.clone()
+        };
+
+        let files: Vec<PathBuf> = if print_all {
+            self.library.files.clone()
+        } else {
+            vec![current.path.clone()]
+        };
+        let current_path = current.path.clone();
+        let transform = self.transform;
+        let adjustments = self.color_adjustments;
+        let is_cropped = current.is_cropped;
+        let current_decoded = if is_cropped {
+            Some(current.decoded.clone())
+        } else {
+            None
+        };
+
+        self.print_running = true;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut pages: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(files.len());
+                    for path in &files {
+                        let mut rgba = if *path == current_path {
+                            let src = if let Some(ref d) = current_decoded {
+                                d.clone()
+                            } else {
+                                decode_image_file(path)?
+                            };
+                            let mut r = src
+                                .transformed_first_rgba(if is_cropped {
+                                    ImageTransform::default()
+                                } else {
+                                    transform
+                                })
+                                .ok_or_else(|| anyhow::anyhow!("Empty image"))?;
+                            adjustments.apply_to_rgba_in_place(&mut r);
+                            r
+                        } else {
+                            let src = decode_image_file(path)?;
+                            src.transformed_first_rgba(ImageTransform::default())
+                                .ok_or_else(|| anyhow::anyhow!("Empty image"))?
+                        };
+                        let _ = &mut rgba;
+                        pages.push((rgba.width(), rgba.height(), rgba.into_raw()));
+                    }
+                    win_ext::print_rgba_pages_via_gdi_dialog(
+                        &pages,
+                        &doc_name,
+                        fit_cover,
+                        margin_ratio,
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.print_running = false;
+                viewer.print_preview_open = false;
+                match res {
+                    Ok(true) => {
+                        let msg = viewer.s().toast_print_opened;
+                        viewer.show_toast(msg, cx);
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        let prefix = viewer.s().toast_print_failed;
+                        viewer.show_toast(format!("{}: {}", prefix, e), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // --- Batch Convert & Resize ---
@@ -3006,6 +3225,43 @@ impl ImageViewer {
         let shift = event.keystroke.modifiers.shift;
         let alt = event.keystroke.modifiers.alt;
 
+        // Handle inline Rename modal keys first
+        if self.rename_open {
+            match key {
+                "enter" => self.confirm_rename(window, cx),
+                "escape" => self.cancel_rename(cx),
+                "backspace" => {
+                    self.rename_input.pop();
+                    cx.notify();
+                }
+                _ => {
+                    if !ctrl && !alt {
+                        if let Some(ch) = &event.keystroke.key_char {
+                            if !ch.chars().any(|c| c.is_control()) {
+                                self.rename_input.push_str(ch);
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // Handle Print Preview / Batch Export Escape
+        if self.print_preview_open {
+            if key == "escape" {
+                self.close_print_preview(cx);
+            }
+            return;
+        }
+        if self.batch_export_open {
+            if key == "escape" && !self.batch_export_running {
+                self.toggle_batch_export(cx);
+            }
+            return;
+        }
+
         // Handle Unsaved Edits Close confirmation modal keys
         if self.pending_close_confirm {
             match key {
@@ -3046,7 +3302,8 @@ impl ImageViewer {
             (true, true, false, "s") => {
                 self.save_as_dialog(self.crop_mode && self.crop_selection.is_some(), window, cx)
             }
-            (true, false, false, "p") => self.print_current_image(cx),
+            (true, false, false, "p") => self.open_print_preview(cx),
+            (false, false, false, "f2") => self.open_rename_dialog(cx),
             (true, true, false, "b") => self.toggle_batch_export(cx),
             (true, true, false, "t") => self.toggle_always_on_top(window, cx),
             (true, true, false, "w") => self.set_current_as_wallpaper(cx),
