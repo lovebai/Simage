@@ -1,3 +1,6 @@
+use crate::batch_export::{
+    BatchExportOptions, ExportFormat, ExportScope, ResizePreset, run_batch_export,
+};
 use crate::config::AppConfig;
 use crate::i18n::{Language, Strings, tr};
 use crate::image_loader::{
@@ -275,6 +278,9 @@ pub struct ImageViewer {
     pub pending_save_confirm: Option<bool>,
     pub pending_delete_confirm: bool,
     pub pending_close_confirm: bool,
+    pub batch_export_open: bool,
+    pub batch_export_opts: BatchExportOptions,
+    pub batch_export_running: bool,
     pub force_closing: bool,
     pub context_menu_pos: Option<Point<Pixels>>,
     pub frameless_mode: bool,
@@ -378,6 +384,9 @@ impl ImageViewer {
             pending_save_confirm: None,
             pending_delete_confirm: false,
             pending_close_confirm: false,
+            batch_export_open: false,
+            batch_export_opts: BatchExportOptions::default(),
+            batch_export_running: false,
             force_closing: false,
             context_menu_pos: None,
             frameless_mode: initial_frameless,
@@ -1482,6 +1491,114 @@ impl ImageViewer {
                     extract_single_frame_render_image(&current.render_image, self.anim_frame_index);
             }
         }
+    }
+
+    // --- Batch Convert & Resize ---
+
+    pub fn toggle_batch_export(&mut self, cx: &mut Context<Self>) {
+        if self.current.is_none() && self.library.is_empty() {
+            return;
+        }
+        self.batch_export_open = !self.batch_export_open;
+        cx.notify();
+    }
+
+    pub fn set_export_scope(&mut self, scope: ExportScope, cx: &mut Context<Self>) {
+        self.batch_export_opts.scope = scope;
+        cx.notify();
+    }
+
+    pub fn set_export_format(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        self.batch_export_opts.format = format;
+        cx.notify();
+    }
+
+    pub fn set_export_quality(&mut self, quality: u8, cx: &mut Context<Self>) {
+        self.batch_export_opts.jpeg_quality = quality.clamp(1, 100);
+        cx.notify();
+    }
+
+    pub fn set_export_resize(&mut self, resize: ResizePreset, cx: &mut Context<Self>) {
+        self.batch_export_opts.resize = resize;
+        cx.notify();
+    }
+
+    pub fn choose_export_output_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start_dir = self
+            .batch_export_opts
+            .output_dir
+            .clone()
+            .or_else(|| self.library.current_dir.clone())
+            .map(|d| PathBuf::from(crate::library::clean_display_path(&d)));
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::spawn(move || {
+                        let mut dlg = rfd::FileDialog::new();
+                        if let Some(dir) = start_dir {
+                            dlg = dlg.set_directory(dir);
+                        }
+                        dlg.pick_folder()
+                    })
+                    .join()
+                    .ok()
+                    .flatten()
+                })
+                .await;
+            if let Some(dir) = picked {
+                let _ = this.update(cx, |viewer, cx| {
+                    viewer.batch_export_opts.output_dir = Some(dir);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn start_batch_export(&mut self, cx: &mut Context<Self>) {
+        if self.batch_export_running {
+            return;
+        }
+        let files: Vec<PathBuf> = match self.batch_export_opts.scope {
+            ExportScope::Current => self
+                .current
+                .as_ref()
+                .map(|c| vec![c.path.clone()])
+                .unwrap_or_default(),
+            ExportScope::AllInFolder => self.library.files.clone(),
+        };
+        if files.is_empty() {
+            return;
+        }
+
+        let opts = self.batch_export_opts.clone();
+        self.batch_export_running = true;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move { run_batch_export(&files, &opts) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.batch_export_running = false;
+                viewer.batch_export_open = false;
+                let msg = if report.failed == 0 {
+                    format!("{} ({})", viewer.s().batch_done, report.succeeded)
+                } else {
+                    format!(
+                        "{} ({} ok, {} failed)",
+                        viewer.s().batch_done,
+                        report.succeeded,
+                        report.failed
+                    )
+                };
+                viewer.show_toast(msg, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // --- Light Color Adjustments ---
@@ -2930,6 +3047,7 @@ impl ImageViewer {
                 self.save_as_dialog(self.crop_mode && self.crop_selection.is_some(), window, cx)
             }
             (true, false, false, "p") => self.print_current_image(cx),
+            (true, true, false, "b") => self.toggle_batch_export(cx),
             (true, true, false, "t") => self.toggle_always_on_top(window, cx),
             (true, true, false, "w") => self.set_current_as_wallpaper(cx),
             (true, false, false, "r") => self.rotate_right(cx),

@@ -149,6 +149,10 @@ pub fn render_viewer(
         .when(viewer.pending_close_confirm, |el| {
             el.child(render_close_confirm_overlay(viewer, theme, s, cx))
         })
+        // 9. Batch Convert & Resize Export Modal
+        .when(viewer.batch_export_open, |el| {
+            el.child(render_batch_export_overlay(viewer, theme, s, cx))
+        })
 }
 
 struct ToolbarTooltip {
@@ -513,6 +517,16 @@ fn render_toolbar(
                         theme,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_color_adjust_mode(cx))),
+                )
+                .child(
+                    text_btn(
+                        "btn-batch-export",
+                        "⇄",
+                        s.batch_title,
+                        viewer.batch_export_open,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_batch_export(cx))),
                 )
                 .child(
                     icon_btn(
@@ -1446,6 +1460,346 @@ fn render_color_adjust_hud(
                             this.save_as_dialog(false, window, cx)
                         }))
                         .child(s.save_as),
+                ),
+        )
+}
+
+fn render_batch_export_overlay(
+    viewer: &ImageViewer,
+    theme: Theme,
+    s: Strings,
+    cx: &mut Context<ImageViewer>,
+) -> impl IntoElement {
+    use crate::batch_export::{ExportFormat, ExportScope, ResizePreset};
+
+    let opts = &viewer.batch_export_opts;
+    let is_zh = viewer.language == crate::i18n::Language::Zh;
+    let total_in_folder = viewer.library.len();
+    let out_dir_text = opts
+        .output_dir
+        .as_ref()
+        .map(|p| crate::library::clean_display_path(p))
+        .unwrap_or_else(|| s.batch_output_same.to_string());
+    let running = viewer.batch_export_running;
+
+    div()
+        .id("batch-export-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x00000088))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .w(px(460.0))
+                .p(px(18.0))
+                .rounded(px(12.0))
+                .bg(theme.panel_bg)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(s.batch_title),
+                        )
+                        .child(
+                            div()
+                                .id("batch-close-x")
+                                .px(px(6.0))
+                                .text_xs()
+                                .text_color(theme.text_muted)
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|h| h.text_color(theme.text))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.batch_export_running {
+                                        this.toggle_batch_export(cx);
+                                    }
+                                }))
+                                .child("✕"),
+                        ),
+                )
+                // Scope
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().text_xs().text_color(theme.text_muted).child(s.batch_scope))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("batch-scope-cur")
+                                        .flex_1()
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(if opts.scope == ExportScope::Current {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .border_1()
+                                        .border_color(if opts.scope == ExportScope::Current {
+                                            theme.accent
+                                        } else {
+                                            theme.border
+                                        })
+                                        .text_center()
+                                        .text_xs()
+                                        .text_color(if opts.scope == ExportScope::Current {
+                                            theme.accent
+                                        } else {
+                                            theme.text
+                                        })
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_export_scope(ExportScope::Current, cx);
+                                        }))
+                                        .child(s.batch_scope_current),
+                                )
+                                .child(
+                                    div()
+                                        .id("batch-scope-all")
+                                        .flex_1()
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(if opts.scope == ExportScope::AllInFolder {
+                                            theme.accent_soft
+                                        } else {
+                                            theme.surface
+                                        })
+                                        .border_1()
+                                        .border_color(if opts.scope == ExportScope::AllInFolder {
+                                            theme.accent
+                                        } else {
+                                            theme.border
+                                        })
+                                        .text_center()
+                                        .text_xs()
+                                        .text_color(if opts.scope == ExportScope::AllInFolder {
+                                            theme.accent
+                                        } else {
+                                            theme.text
+                                        })
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_export_scope(ExportScope::AllInFolder, cx);
+                                        }))
+                                        .child(format!("{} ({})", s.batch_scope_all, total_in_folder)),
+                                ),
+                        ),
+                )
+                // Format
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().text_xs().text_color(theme.text_muted).child(s.batch_format))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .children(ExportFormat::ALL.iter().copied().enumerate().map(
+                                    |(idx, fmt)| {
+                                        let active = opts.format == fmt;
+                                        div()
+                                            .id(("batch-fmt", idx))
+                                            .px(px(10.0))
+                                            .py(px(5.0))
+                                            .rounded(px(6.0))
+                                            .bg(if active { theme.accent_soft } else { theme.surface })
+                                            .border_1()
+                                            .border_color(if active { theme.accent } else { theme.border })
+                                            .text_xs()
+                                            .text_color(if active { theme.accent } else { theme.text })
+                                            .cursor(CursorStyle::PointingHand)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_export_format(fmt, cx);
+                                            }))
+                                            .child(fmt.label())
+                                    },
+                                )),
+                        ),
+                )
+                // JPEG Quality (conditional)
+                .when(opts.format.supports_quality(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_xs().text_color(theme.text_muted).child(s.batch_quality))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(6.0))
+                                    .children([75u8, 85, 90, 95, 100].into_iter().map(|q| {
+                                        let active = opts.jpeg_quality == q;
+                                        div()
+                                            .id(("batch-qual", q as usize))
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(if active { theme.accent_soft } else { theme.surface })
+                                            .border_1()
+                                            .border_color(if active { theme.accent } else { theme.border })
+                                            .text_xs()
+                                            .text_color(if active { theme.accent } else { theme.text })
+                                            .cursor(CursorStyle::PointingHand)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_export_quality(q, cx);
+                                            }))
+                                            .child(format!("{}%", q))
+                                    })),
+                            ),
+                    )
+                })
+                // Resize preset
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().text_xs().text_color(theme.text_muted).child(s.batch_resize))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .children(ResizePreset::ALL.iter().copied().enumerate().map(
+                                    |(idx, preset)| {
+                                        let active = opts.resize == preset;
+                                        div()
+                                            .id(("batch-resize", idx))
+                                            .px(px(9.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(if active { theme.accent_soft } else { theme.surface })
+                                            .border_1()
+                                            .border_color(if active { theme.accent } else { theme.border })
+                                            .text_xs()
+                                            .text_color(if active { theme.accent } else { theme.text })
+                                            .cursor(CursorStyle::PointingHand)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_export_resize(preset, cx);
+                                            }))
+                                            .child(preset.label(is_zh))
+                                    },
+                                )),
+                        ),
+                )
+                // Output folder
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(div().text_xs().text_color(theme.text_muted).child(s.batch_output_dir))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .px(px(8.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.surface)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_xs()
+                                        .text_color(theme.text_muted)
+                                        .overflow_hidden()
+                                        .child(out_dir_text),
+                                )
+                                .child(
+                                    div()
+                                        .id("batch-choose-dir")
+                                        .px(px(10.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.surface)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_xs()
+                                        .text_color(theme.text)
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(|h| h.bg(theme.surface_hover))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.choose_export_output_dir(window, cx);
+                                        }))
+                                        .child(s.batch_choose_dir),
+                                ),
+                        ),
+                )
+                // Footer actions
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .pt(px(4.0))
+                        .child(
+                            div()
+                                .id("batch-cancel")
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_xs()
+                                .text_color(theme.text)
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.batch_export_running {
+                                        this.toggle_batch_export(cx);
+                                    }
+                                }))
+                                .child(s.crop_cancel),
+                        )
+                        .child(
+                            div()
+                                .id("batch-run")
+                                .px(px(16.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(theme.accent)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(gpui::white())
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_batch_export(cx);
+                                }))
+                                .child(if running { s.batch_running } else { s.batch_start }),
+                        ),
                 ),
         )
 }
