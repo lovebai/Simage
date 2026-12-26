@@ -132,8 +132,8 @@ cargo +stable-x86_64-pc-windows-gnu test
 推送版本标签即可自动触发 [.github/workflows/release.yml](.github/workflows/release.yml) 在三端矩阵（**Windows x64 & ARM64**、**macOS Apple Silicon & Intel**、**Linux x64**）上并行编译安装包（`.exe` / `.dmg` / `.deb`）、便携包（`.zip` / `.tar.gz`）与 `SHA256SUMS.txt`，发布到 GitHub Releases 并自动更新 `bucket/simage.json`：
 
 ```bash
-git tag v0.3.6
-git push origin v0.3.6
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 > 本地未安装完整 Windows SDK 时，项目已通过 [.cargo/config.toml](.cargo/config.toml) 与 [tools/fxc_shim.rs](tools/fxc_shim.rs) 自动调用系统内置 `d3dcompiler_47.dll` 编译 GPUI D3D11 着色器。

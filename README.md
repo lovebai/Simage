@@ -132,8 +132,8 @@ cargo +stable-x86_64-pc-windows-gnu test
 Pushing a version tag triggers [.github/workflows/release.yml](.github/workflows/release.yml) across a full cross-platform matrix (**Windows x64 & ARM64**, **macOS Apple Silicon & Intel**, **Linux x64**) to build installers (`.exe`, `.dmg`, `.deb`), portable archives (`.zip`, `.tar.gz`), and `SHA256SUMS.txt`, publish a GitHub Release, and auto-update `bucket/simage.json`:
 
 ```bash
-git tag v0.3.6
-git push origin v0.3.6
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 > On local Windows machines without the full Windows SDK installed, [.cargo/config.toml](.cargo/config.toml) and [tools/fxc_shim.rs](tools/fxc_shim.rs) compile GPUI D3D11 shaders using the built-in `d3dcompiler_47.dll`.

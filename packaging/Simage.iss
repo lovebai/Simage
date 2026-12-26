@@ -1,7 +1,7 @@
 ; Inno Setup script for Simage (Windows x64 / ARM64 Installer with Context Menu & File Associations)
 #define MyAppName "Simage"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.5"
+  #define MyAppVersion "0.4.0"
 #endif
 #ifndef MyAppArch
   #define MyAppArch "win64"
