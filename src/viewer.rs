@@ -3785,13 +3785,23 @@ impl ImageViewer {
         }
     }
 
+    pub fn has_active_modal(&self) -> bool {
+        self.settings_modal.open
+            || self.print_dialog.open
+            || self.batch_export_open
+            || self.rename_open
+            || self.pending_save_confirm.is_some()
+            || self.pending_delete_confirm
+            || self.pending_close_confirm
+    }
+
     pub fn handle_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.current.is_none() {
+        if self.current.is_none() || self.has_active_modal() {
             return;
         }
         let delta_y = f32::from(event.delta.pixel_delta(px(28.0)).y);

@@ -1266,6 +1266,7 @@ pub fn render_print_dialog_overlay(
         .flex()
         .items_center()
         .justify_center()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
