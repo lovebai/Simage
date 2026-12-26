@@ -523,21 +523,23 @@ fn render_toolbar(
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_color_picker(cx))),
                 )
                 .child(
-                    text_btn(
+                    icon_btn(
                         "btn-color-adjust",
-                        "◐",
+                        "icons/adjust.svg",
                         s.adjust_title,
                         viewer.color_adjust_mode || !viewer.color_adjustments.is_identity(),
+                        false,
                         theme,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_color_adjust_mode(cx))),
                 )
                 .child(
-                    text_btn(
+                    icon_btn(
                         "btn-batch-export",
-                        "⇄",
+                        "icons/convert.svg",
                         s.batch_title,
                         viewer.batch_export_open,
+                        false,
                         theme,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_batch_export(cx))),
