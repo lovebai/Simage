@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 pub const DEFAULT_ASSOCIATED_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tif", ".tiff", ".svg", ".avif",
-    ".heic", ".heif", ".dng", ".cr2", ".nef", ".arw", ".qoi", ".tga",
+    ".jxl", ".heic", ".heif", ".dng", ".cr2", ".nef", ".arw", ".qoi", ".tga",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

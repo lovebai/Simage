@@ -1,7 +1,9 @@
 use anyhow::{Context as _, Result, anyhow};
+use fast_image_resize::images::{Image as FirImage, ImageRef as FirImageRef};
+use fast_image_resize::{FilterType as FirFilter, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use gpui::RenderImage;
 use image::{
-    AnimationDecoder, Delay, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader,
+    AnimationDecoder, Delay, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, RgbImage,
     RgbaImage, codecs::gif::GifDecoder, codecs::webp::WebPDecoder, imageops::FilterType,
 };
 use smallvec::SmallVec;
@@ -173,12 +175,15 @@ impl DecodedImage {
         {
             return self;
         }
-        let Some(bgra) = render_image_frame_to_bgra(&self.render_image, 0) else {
+        let Some(bytes) = self.render_image.as_bytes(0) else {
             return self;
         };
-        let resized =
-            DynamicImage::ImageRgba8(bgra).resize(max_dim, max_dim, FilterType::Triangle);
-        let proxy_bgra = resized.into_rgba8();
+        let (new_w, new_h) = fit_dimensions_box(self.render_width, self.render_height, max_dim, max_dim);
+        let Some(proxy_bgra) =
+            simd_resize_u8x4_slice(self.render_width, self.render_height, bytes, new_w, new_h)
+        else {
+            return self;
+        };
         let rw = proxy_bgra.width();
         let rh = proxy_bgra.height();
         let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
@@ -531,59 +536,196 @@ fn file_ext_lower(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
+/// Compute aspect-ratio-preserving dimensions fitted inside `(max_w, max_h)` (never upscales).
+#[inline]
+pub fn fit_dimensions_box(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let w = width.max(1);
+    let h = height.max(1);
+    let mw = max_w.max(1);
+    let mh = max_h.max(1);
+    if w <= mw && h <= mh {
+        return (w, h);
+    }
+    let scale = (mw as f64 / w as f64).min(mh as f64 / h as f64);
+    let nw = ((w as f64 * scale).round() as u32).clamp(1, mw);
+    let nh = ((h as f64 * scale).round() as u32).clamp(1, mh);
+    (nw, nh)
+}
+
+/// SIMD-accelerated (AVX2 / SSE4.1 / NEON) resize for 3-channel RGB8 buffers.
+pub fn simd_resize_rgb(src: &RgbImage, new_w: u32, new_h: u32) -> RgbImage {
+    let nw = new_w.max(1);
+    let nh = new_h.max(1);
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FirFilter::Bilinear));
+    if let Ok(src_view) = FirImageRef::new(src.width(), src.height(), src.as_raw(), PixelType::U8x3)
+    {
+        let mut dst = FirImage::new(nw, nh, PixelType::U8x3);
+        let mut resizer = Resizer::new();
+        if resizer.resize(&src_view, &mut dst, Some(&opts)).is_ok() {
+            if let Some(img) = RgbImage::from_raw(nw, nh, dst.into_vec()) {
+                return img;
+            }
+        }
+    }
+    image::imageops::resize(src, nw, nh, FilterType::Triangle)
+}
+
+/// SIMD-accelerated (AVX2 / SSE4.1 / NEON) resize for 4-channel RGBA8 / BGRA8 slices.
+pub fn simd_resize_u8x4_slice(
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+    new_w: u32,
+    new_h: u32,
+) -> Option<RgbaImage> {
+    let nw = new_w.max(1);
+    let nh = new_h.max(1);
+    let needed = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if bytes.len() < needed || width == 0 || height == 0 {
+        return None;
+    }
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FirFilter::Bilinear));
+    if let Ok(src_view) = FirImageRef::new(width, height, &bytes[..needed], PixelType::U8x4) {
+        let mut dst = FirImage::new(nw, nh, PixelType::U8x4);
+        let mut resizer = Resizer::new();
+        if resizer.resize(&src_view, &mut dst, Some(&opts)).is_ok() {
+            if let Some(img) = RgbaImage::from_raw(nw, nh, dst.into_vec()) {
+                return Some(img);
+            }
+        }
+    }
+    let fallback = RgbaImage::from_raw(width, height, bytes[..needed].to_vec())?;
+    Some(image::imageops::resize(&fallback, nw, nh, FilterType::Triangle))
+}
+
+/// SIMD-accelerated resize for RGBA8 / BGRA8 images.
+pub fn simd_resize_rgba(src: &RgbaImage, new_w: u32, new_h: u32) -> RgbaImage {
+    simd_resize_u8x4_slice(src.width(), src.height(), src.as_raw(), new_w, new_h)
+        .unwrap_or_else(|| image::imageops::resize(src, new_w.max(1), new_h.max(1), FilterType::Triangle))
+}
+
+/// Convert opaque RGB8 directly into 4-channel BGRA8 (alpha = 255) without an intermediate RGBA8 copy.
+pub fn rgb8_to_bgra8(rgb: &RgbImage) -> RgbaImage {
+    let (w, h) = rgb.dimensions();
+    let mut bgra = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(4));
+    for px in rgb.as_raw().chunks_exact(3) {
+        bgra.push(px[2]);
+        bgra.push(px[1]);
+        bgra.push(px[0]);
+        bgra.push(255);
+    }
+    RgbaImage::from_raw(w, h, bgra).expect("BGRA buffer size matches dimensions")
+}
+
+/// Decode a JPEG XL (`.jxl`) image via pure-Rust `jxl-oxide`.
+fn decode_jxl_file(path: &Path, proxy_max_dim: Option<u32>) -> Result<DecodedImage> {
+    let jxl = jxl_oxide::JxlImage::builder()
+        .open(path)
+        .map_err(|e| anyhow!("JXL open error: {}", e))?;
+    let render = jxl
+        .render_frame(0)
+        .map_err(|e| anyhow!("JXL render error: {}", e))?;
+    let fb = render.image_all_channels();
+    let orig_w = fb.width() as u32;
+    let orig_h = fb.height() as u32;
+    let channels = fb.channels();
+    let buf = fb.buf();
+
+    let clamp_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+
+    let mut rgba_bytes = Vec::with_capacity((orig_w as usize).saturating_mul(orig_h as usize).saturating_mul(4));
+    for chunk in buf.chunks_exact(channels) {
+        let r = clamp_u8(chunk[0]);
+        let g = clamp_u8(if channels >= 3 { chunk[1] } else { chunk[0] });
+        let b = clamp_u8(if channels >= 3 { chunk[2] } else { chunk[0] });
+        let a = if channels == 2 {
+            clamp_u8(chunk[1])
+        } else if channels >= 4 {
+            clamp_u8(chunk[3])
+        } else {
+            255
+        };
+        rgba_bytes.extend_from_slice(&[r, g, b, a]);
+    }
+    let rgba = RgbaImage::from_raw(orig_w, orig_h, rgba_bytes)
+        .ok_or_else(|| anyhow!("JXL pixel buffer size mismatch"))?;
+
+    let decoded = DecodedImage::from_single_rgba(rgba, "JXL".to_string(), "RGBA8 (jxl-oxide)".to_string());
+    Ok(match proxy_max_dim {
+        Some(limit) => decoded.downscale_for_display(limit),
+        None => decoded,
+    })
+}
+
 /// Decode an image file for low-memory viewport display (downscales oversized images to
 /// `DISPLAY_PROXY_MAX_DIM` while preserving original metadata in `info`).
 pub fn decode_image_for_display(path: &Path) -> Result<DecodedImage> {
-    decode_image_file(path).map(|img| img.downscale_for_display(DISPLAY_PROXY_MAX_DIM))
+    decode_image_file_with_limit(path, Some(DISPLAY_PROXY_MAX_DIM))
 }
 
-/// Decode an image file (standard raster, animated GIF/WebP, SVG/SVGZ, Camera RAW, AVIF, HEIC/HEIF).
+/// Decode an image file at full resolution (standard raster, animated GIF/WebP, SVG/SVGZ, JXL, Camera RAW, AVIF, HEIC/HEIF).
 pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
+    decode_image_file_with_limit(path, None)
+}
+
+fn decode_image_file_with_limit(path: &Path, proxy_max_dim: Option<u32>) -> Result<DecodedImage> {
     let ext = file_ext_lower(path);
 
     // 1. Vector SVG / SVGZ via resvg + usvg
     if ext == "svg" || ext == "svgz" {
-        return decode_svg_file(path, 2048);
+        return decode_svg_file(path, proxy_max_dim.unwrap_or(2048));
+    }
+
+    // 1.5. JPEG XL (.jxl) via pure-Rust jxl-oxide
+    if ext == "jxl" {
+        return decode_jxl_file(path, proxy_max_dim);
     }
 
     // 2. AVIF (AV1) -> Pure-Rust built-in decoder first, then Windows WIC, then CLI fallback
     if ext == "avif" {
-        if let Ok(decoded) = decode_avif_builtin(path) {
-            return Ok(decoded);
-        }
-        if let Ok(decoded) = decode_via_wic(path, "AVIF") {
-            return Ok(decoded);
-        }
-        if let Ok(decoded) = decode_via_external_cli(path, "AVIF") {
-            return Ok(decoded);
-        }
-        return Err(anyhow!("Failed to decode .avif image."));
+        let decoded = if let Ok(d) = decode_avif_builtin(path) {
+            Ok(d)
+        } else if let Ok(d) = decode_via_wic(path, "AVIF") {
+            Ok(d)
+        } else if let Ok(d) = decode_via_external_cli(path, "AVIF") {
+            Ok(d)
+        } else {
+            Err(anyhow!("Failed to decode .avif image."))
+        }?;
+        return Ok(match proxy_max_dim {
+            Some(limit) => decoded.downscale_for_display(limit),
+            None => decoded,
+        });
     }
 
     // 3. HEIC / HEIF -> Windows WIC (hardware) -> Dynamic libheif DLL (bundled or user plugin)
     //    -> Built-in AV1 (for AV1-in-HEIF) -> CLI fallback -> Standard image fallback
     if HEIF_EXTENSIONS.contains(&ext.as_str()) {
         let fmt = ext.to_ascii_uppercase();
+        let wrap = |d: DecodedImage| match proxy_max_dim {
+            Some(limit) => d.downscale_for_display(limit),
+            None => d,
+        };
         if let Ok(decoded) = decode_via_wic(path, &fmt) {
-            return Ok(decoded);
+            return Ok(wrap(decoded));
         }
         let dll_err = match crate::heif_codec::decode_heif_via_dll(path) {
             Ok(rgba) => {
-                return Ok(DecodedImage::from_single_rgba(
+                return Ok(wrap(DecodedImage::from_single_rgba(
                     rgba,
                     fmt,
                     "RGBA8 (libheif)".to_string(),
-                ));
+                )));
             }
             Err(e) => Some(e),
         };
         if let Ok(decoded) = decode_avif_builtin(path) {
-            return Ok(decoded);
+            return Ok(wrap(decoded));
         }
         if let Ok(decoded) = decode_via_external_cli(path, &fmt) {
-            return Ok(decoded);
+            return Ok(wrap(decoded));
         }
-        if let Ok(decoded) = decode_standard_image(path) {
+        if let Ok(decoded) = decode_standard_image(path, proxy_max_dim) {
             return Ok(decoded);
         }
         if crate::heif_codec::plugin_status().is_available() {
@@ -604,37 +746,48 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage> {
     // 4. JXR -> Windows WIC native codec, then CLI fallback
     if WIC_ONLY_EXTENSIONS.contains(&ext.as_str()) {
         let fmt = ext.to_ascii_uppercase();
+        let wrap = |d: DecodedImage| match proxy_max_dim {
+            Some(limit) => d.downscale_for_display(limit),
+            None => d,
+        };
         if let Ok(decoded) = decode_via_wic(path, &fmt) {
-            return Ok(decoded);
+            return Ok(wrap(decoded));
         }
         if let Ok(decoded) = decode_via_external_cli(path, &fmt) {
-            return Ok(decoded);
+            return Ok(wrap(decoded));
         }
         return Err(anyhow!("Failed to decode .{} image.", ext));
     }
 
-    // 3. Camera RAW -> try Windows WIC first (if Raw Image Extension installed), then pure-Rust rawloader, then CLI fallback
+    // 5. Camera RAW -> try Windows WIC first (if Raw Image Extension installed), then pure-Rust rawloader, then CLI fallback
     if RAW_EXTENSIONS.contains(&ext.as_str()) {
         let fmt = format!("RAW ({})", ext.to_ascii_uppercase());
+        let wrap = |d: DecodedImage| match proxy_max_dim {
+            Some(limit) => d.downscale_for_display(limit),
+            None => d,
+        };
         if let Ok(decoded) = decode_via_wic(path, &fmt) {
-            return Ok(decoded);
+            return Ok(wrap(decoded));
         }
         if let Ok(decoded) = decode_raw_file(path, &fmt) {
-            return Ok(decoded);
+            return Ok(wrap(decoded));
         }
         if let Ok(decoded) = decode_via_external_cli(path, &fmt) {
-            return Ok(decoded);
+            return Ok(wrap(decoded));
         }
         return Err(anyhow!("Failed to decode RAW file: {}", path.display()));
     }
 
-    // 4. Standard `image` crate decoding (including animated GIF/WebP + EXIF orientation)
-    match decode_standard_image(path) {
+    // 6. Standard `image` crate decoding (including animated GIF/WebP + RGB8 fast path + EXIF orientation)
+    match decode_standard_image(path, proxy_max_dim) {
         Ok(decoded) => Ok(decoded),
         Err(std_err) => {
             // Fallback to WIC if `image` crate fails (e.g. misnamed HEIC/AVIF file)
             if let Ok(decoded) = decode_via_wic(path, &ext.to_ascii_uppercase()) {
-                return Ok(decoded);
+                return Ok(match proxy_max_dim {
+                    Some(limit) => decoded.downscale_for_display(limit),
+                    None => decoded,
+                });
             }
             Err(std_err)
         }
@@ -705,9 +858,7 @@ fn build_animated_decoded_image(
             buf = dyn_img.into_rgba8();
         }
         if is_proxy {
-            buf = DynamicImage::ImageRgba8(buf)
-                .resize_exact(target_w, target_h, FilterType::Triangle)
-                .into_rgba8();
+            buf = simd_resize_rgba(&buf, target_w, target_h);
         }
         rgba_to_bgra_in_place(&mut buf);
         bgra_frames.push(Frame::from_parts(buf, 0, 0, delay));
@@ -734,7 +885,7 @@ fn build_animated_decoded_image(
     })
 }
 
-fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
+fn decode_standard_image(path: &Path, proxy_max_dim: Option<u32>) -> Result<DecodedImage> {
     let reader = ImageReader::open(path)
         .with_context(|| format!("Failed to open {}", path.display()))?
         .with_guessed_format()
@@ -798,16 +949,108 @@ fn decode_standard_image(path: &Path) -> Result<DecodedImage> {
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
 
-    let mut dyn_img = DynamicImage::from_decoder(decoder)
+    let dyn_img = DynamicImage::from_decoder(decoder)
         .with_context(|| format!("Failed to decode {}", path.display()))?;
-    dyn_img.apply_orientation(orientation);
 
+    let swaps_dims = matches!(
+        orientation,
+        image::metadata::Orientation::Rotate90
+            | image::metadata::Orientation::Rotate270
+            | image::metadata::Orientation::Rotate90FlipH
+            | image::metadata::Orientation::Rotate270FlipH
+    );
+    let (raw_w, raw_h) = (dyn_img.width(), dyn_img.height());
+    let (orig_w, orig_h) = if swaps_dims {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+
+    // Fast path for opaque RGB8 photos (JPEG / opaque PNG):
+    // SIMD-resize U8x3 first -> apply EXIF orientation on smaller buffer -> convert directly to BGRA8.
+    if let DynamicImage::ImageRgb8(rgb) = dyn_img {
+        let (work_rgb, is_proxy) = match proxy_max_dim {
+            Some(limit) if raw_w.max(raw_h) > limit.max(1) => {
+                let (nw, nh) = fit_dimensions_box(raw_w, raw_h, limit, limit);
+                let resized = simd_resize_rgb(&rgb, nw, nh);
+                drop(rgb);
+                (resized, true)
+            }
+            _ => (rgb, false),
+        };
+        let oriented = if orientation != image::metadata::Orientation::NoTransforms {
+            let mut d = DynamicImage::ImageRgb8(work_rgb);
+            d.apply_orientation(orientation);
+            d.into_rgb8()
+        } else {
+            work_rgb
+        };
+        let (rw, rh) = oriented.dimensions();
+        let bgra = rgb8_to_bgra8(&oriented);
+        let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
+        frames.push(Frame::from_parts(
+            bgra,
+            0,
+            0,
+            Delay::from_numer_denom_ms(100, 1),
+        ));
+        return Ok(DecodedImage {
+            info: ImageInfo {
+                width: orig_w,
+                height: orig_h,
+                format_name,
+                color_type,
+                frame_count: 1,
+                backdrop_hint: BackdropHint::Auto,
+            },
+            render_width: rw,
+            render_height: rh,
+            is_proxy,
+            render_image: Arc::new(RenderImage::new(frames)),
+        });
+    }
+
+    // Alpha / other color types: SIMD-resize RGBA8 before EXIF orientation when proxy is requested.
     let rgba = dyn_img.into_rgba8();
-    Ok(DecodedImage::from_single_rgba(
-        rgba,
-        format_name,
-        color_type,
-    ))
+    let (work_rgba, is_proxy) = match proxy_max_dim {
+        Some(limit) if raw_w.max(raw_h) > limit.max(1) => {
+            let (nw, nh) = fit_dimensions_box(raw_w, raw_h, limit, limit);
+            let resized = simd_resize_rgba(&rgba, nw, nh);
+            drop(rgba);
+            (resized, true)
+        }
+        _ => (rgba, false),
+    };
+    let mut oriented = if orientation != image::metadata::Orientation::NoTransforms {
+        let mut d = DynamicImage::ImageRgba8(work_rgba);
+        d.apply_orientation(orientation);
+        d.into_rgba8()
+    } else {
+        work_rgba
+    };
+    let (rw, rh) = oriented.dimensions();
+    rgba_to_bgra_in_place(&mut oriented);
+    let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
+    frames.push(Frame::from_parts(
+        oriented,
+        0,
+        0,
+        Delay::from_numer_denom_ms(100, 1),
+    ));
+    Ok(DecodedImage {
+        info: ImageInfo {
+            width: orig_w,
+            height: orig_h,
+            format_name,
+            color_type,
+            frame_count: 1,
+            backdrop_hint: BackdropHint::Auto,
+        },
+        render_width: rw,
+        render_height: rh,
+        is_proxy,
+        render_image: Arc::new(RenderImage::new(frames)),
+    })
 }
 
 fn shared_svg_fontdb() -> Arc<usvg::fontdb::Database> {
@@ -1281,9 +1524,8 @@ pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Rende
             // Windows Shell cache often returns oversized bitmaps (e.g. 256x256 or 512x512).
             // Downscale to the target filmstrip thumbnail bounds to keep GPU atlas & RAM tiny.
             let final_buf = if w > max_w || h > max_h {
-                DynamicImage::ImageRgba8(buf)
-                    .resize(max_w, max_h, FilterType::Triangle)
-                    .into_rgba8()
+                let (nw, nh) = fit_dimensions_box(w, h, max_w, max_h);
+                simd_resize_rgba(&buf, nw, nh)
             } else {
                 buf
             };
@@ -1305,16 +1547,19 @@ pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Rende
     }
 
     if ext == "avif"
+        || ext == "jxl"
         || HEIF_EXTENSIONS.contains(&ext.as_str())
         || WIC_ONLY_EXTENSIONS.contains(&ext.as_str())
         || RAW_EXTENSIONS.contains(&ext.as_str())
     {
-        let decoded = decode_image_file(path)?;
-        let first_rgba = render_image_frame_to_rgba(&decoded.render_image, 0)
+        let decoded = decode_image_file_with_limit(path, Some(max_w.max(max_h)))?;
+        let bytes = decoded
+            .render_image
+            .as_bytes(0)
             .ok_or_else(|| anyhow!("Empty image"))?;
-        let thumb = DynamicImage::ImageRgba8(first_rgba).resize(max_w, max_h, FilterType::Triangle);
-        let mut bgra = thumb.into_rgba8();
-        rgba_to_bgra_in_place(&mut bgra);
+        let (nw, nh) = fit_dimensions_box(decoded.render_width, decoded.render_height, max_w, max_h);
+        let bgra = simd_resize_u8x4_slice(decoded.render_width, decoded.render_height, bytes, nw, nh)
+            .ok_or_else(|| anyhow!("Failed to resize thumbnail"))?;
         let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
         frames.push(Frame::from_parts(
             bgra,
@@ -1330,12 +1575,33 @@ pub fn decode_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Rende
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut dyn_img = DynamicImage::from_decoder(decoder)?;
-    dyn_img.apply_orientation(orientation);
+    let dyn_img = DynamicImage::from_decoder(decoder)?;
+    let (raw_w, raw_h) = (dyn_img.width(), dyn_img.height());
+    let (nw, nh) = fit_dimensions_box(raw_w, raw_h, max_w, max_h);
 
-    let thumb = dyn_img.resize(max_w, max_h, FilterType::Triangle);
-    let mut bgra = thumb.into_rgba8();
-    rgba_to_bgra_in_place(&mut bgra);
+    let bgra = if let DynamicImage::ImageRgb8(rgb) = dyn_img {
+        let resized = simd_resize_rgb(&rgb, nw, nh);
+        let oriented = if orientation != image::metadata::Orientation::NoTransforms {
+            let mut d = DynamicImage::ImageRgb8(resized);
+            d.apply_orientation(orientation);
+            d.into_rgb8()
+        } else {
+            resized
+        };
+        rgb8_to_bgra8(&oriented)
+    } else {
+        let rgba = dyn_img.into_rgba8();
+        let resized = simd_resize_rgba(&rgba, nw, nh);
+        let mut oriented = if orientation != image::metadata::Orientation::NoTransforms {
+            let mut d = DynamicImage::ImageRgba8(resized);
+            d.apply_orientation(orientation);
+            d.into_rgba8()
+        } else {
+            resized
+        };
+        rgba_to_bgra_in_place(&mut oriented);
+        oriented
+    };
     let mut frames: SmallVec<[Frame; 1]> = SmallVec::with_capacity(1);
     frames.push(Frame::from_parts(
         bgra,
@@ -1838,5 +2104,30 @@ mod tests {
         assert!(cache.contains(&p1));
         assert!(!cache.contains(&p2));
         assert!(cache.contains(&p3));
+    }
+
+    #[test]
+    fn test_simd_resize_and_rgb8_to_bgra8() {
+        assert_eq!(fit_dimensions_box(4000, 2000, 2560, 2560), (2560, 1280));
+        assert_eq!(fit_dimensions_box(100, 50, 2560, 2560), (100, 50));
+
+        let rgb = RgbImage::from_pixel(64, 32, image::Rgb([10, 20, 30]));
+        let resized_rgb = simd_resize_rgb(&rgb, 16, 8);
+        assert_eq!(resized_rgb.dimensions(), (16, 8));
+        assert_eq!(resized_rgb.get_pixel(8, 4).0, [10, 20, 30]);
+
+        let bgra = rgb8_to_bgra8(&resized_rgb);
+        assert_eq!(bgra.dimensions(), (16, 8));
+        // BGRA stores [B, G, R, A]
+        assert_eq!(bgra.get_pixel(8, 4).0, [30, 20, 10, 255]);
+
+        let rgba = RgbaImage::from_pixel(64, 32, image::Rgba([40, 50, 60, 200]));
+        let resized_rgba = simd_resize_rgba(&rgba, 16, 8);
+        assert_eq!(resized_rgba.dimensions(), (16, 8));
+        let px = resized_rgba.get_pixel(8, 4).0;
+        assert!((px[0] as i16 - 40).abs() <= 1);
+        assert!((px[1] as i16 - 50).abs() <= 1);
+        assert!((px[2] as i16 - 60).abs() <= 1);
+        assert_eq!(px[3], 200);
     }
 }

@@ -91,8 +91,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "tga", "qoi", "pbm", "pgm", "ppm", "pam", "pnm", "hdr", "exr", "ff",
     // Vector
     "svg", "svgz",
-    // Next-gen compressed (WIC / CLI fallback)
-    "avif", "heic", "heif", "hif", "jxr",
+    // Next-gen compressed (Built-in / WIC / CLI fallback)
+    "avif", "jxl", "heic", "heif", "hif", "jxr",
     // Camera RAW (rawloader + WIC fallback)
     "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "pef", "raf", "srw",
     "3fr", "rwl", "mrw", "erf", "kdc", "dcr", "iiq", "mos", "mef", "x3f",
