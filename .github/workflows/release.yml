@@ -36,7 +36,7 @@ jobs:
             crt_arch: arm64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -209,7 +209,7 @@ jobs:
           Get-ChildItem -Path $distRoot -File
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.arch_suffix }}
           path: |
@@ -234,7 +234,7 @@ jobs:
             arch_suffix: x64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release tag
         id: meta
@@ -265,7 +265,7 @@ jobs:
           packaging/macos/package-dmg.sh "${{ steps.meta.outputs.tag }}" "${{ matrix.arch_suffix }}" "target/${{ matrix.target }}/release/simage"
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-macos-${{ matrix.arch_suffix }}
           path: |
@@ -278,7 +278,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release tag
         id: meta
@@ -316,7 +316,7 @@ jobs:
           packaging/linux/package-deb.sh "${{ steps.meta.outputs.tag }}" "target/release/simage"
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-linux-x64
           path: |
@@ -330,7 +330,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -348,7 +348,7 @@ jobs:
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
@@ -380,7 +380,7 @@ jobs:
           Get-ChildItem -Path $distRoot -File
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Simage ${{ steps.meta.outputs.tag }}
