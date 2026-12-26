@@ -18,6 +18,10 @@
 
 **Simage** *(short for **See Image**)* is a fast, modern, GPU-accelerated cross-platform image viewer for **Windows (x64 & ARM64), macOS (ARM64 & x64), and Linux (x64)** built with **Rust + GPUI 0.3**. Supports wide format decoding (AVIF, JPEG XL, HEIC/HEIF, SVG, RAW, animated GIF/WebP), EXIF/GPS/AI prompt inspection, light editing & batch conversion, WYSIWYG multi-page printing, and an integrated dark/light UI out of the box.
 
+<p align="center">
+  <img src="docs/assets/screenshot-main.png" alt="Simage Screenshot" width="100%" />
+</p>
+
 ---
 
 ## Features

@@ -18,6 +18,10 @@
 
 **Simage**（取自 **See Image**）是一款基于 **Rust + GPUI 0.3** 构建的高性能跨平台 GPU 加速看图软件，原生支持 **Windows (x64/ARM64)、macOS (ARM64/x64) 与 Linux (x64)**。开箱支持 AVIF / JPEG XL / HEIC / SVG / RAW / GIF 与 WebP 动图、EXIF/GPS/AI 绘图参数解析、轻量调色与批量转换、所见即所得多页打印预览与深浅双主题（Windows 额外保留无边框悬浮、窗口自适应与右键菜单集成）。
 
+<p align="center">
+  <img src="docs/assets/screenshot-main.png" alt="Simage 应用截图" width="100%" />
+</p>
+
 ---
 
 ## 核心特性
