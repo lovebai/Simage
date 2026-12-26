@@ -22,12 +22,14 @@ pub struct AppConfig {
     pub always_on_top: bool,
     pub frameless_mode: bool,
     pub zoom_locked: bool,
+    pub open_last_file: bool,
     pub sort_by: SortBy,
     pub sort_order: SortOrder,
     pub slideshow_interval_secs: u64,
     pub window_width: f32,
     pub window_height: f32,
     pub last_opened_dir: Option<PathBuf>,
+    pub last_opened_file: Option<PathBuf>,
     pub associated_extensions: Vec<String>,
 }
 
@@ -43,12 +45,14 @@ impl Default for AppConfig {
             always_on_top: false,
             frameless_mode: false,
             zoom_locked: false,
+            open_last_file: false,
             sort_by: SortBy::Name,
             sort_order: SortOrder::Asc,
             slideshow_interval_secs: 3,
             window_width: 1240.0,
             window_height: 820.0,
             last_opened_dir: None,
+            last_opened_file: None,
             associated_extensions: DEFAULT_ASSOCIATED_EXTENSIONS
                 .iter()
                 .map(|s| s.to_string())
@@ -106,6 +110,7 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::AppConfig;
+    use std::path::PathBuf;
 
     #[test]
     fn test_frameless_mode_persistence_and_default() {
@@ -131,6 +136,8 @@ mod tests {
         cfg.always_on_top = true;
         cfg.slideshow_interval_secs = 7;
         cfg.zoom_locked = true;
+        cfg.open_last_file = true;
+        cfg.last_opened_file = Some(PathBuf::from(r"C:\Pictures\demo.png"));
 
         cfg.export_to_path(&tmp).expect("export config");
         let loaded = AppConfig::import_from_path(&tmp).expect("import config");
@@ -139,5 +146,10 @@ mod tests {
         assert!(loaded.always_on_top);
         assert_eq!(loaded.slideshow_interval_secs, 7);
         assert!(loaded.zoom_locked);
+        assert!(loaded.open_last_file);
+        assert_eq!(
+            loaded.last_opened_file,
+            Some(PathBuf::from(r"C:\Pictures\demo.png"))
+        );
     }
 }

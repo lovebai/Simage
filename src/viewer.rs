@@ -294,6 +294,7 @@ pub struct ImageViewer {
     pub pre_frameless_window_fit: bool,
     pub needs_window_fit: bool,
     pub always_on_top: bool,
+    pub open_last_file: bool,
 
     // Slideshow
     pub slideshow_active: bool,
@@ -351,6 +352,7 @@ impl ImageViewer {
             show_gallery: config.show_gallery,
             show_info: config.show_info,
             always_on_top: config.always_on_top,
+            open_last_file: config.open_last_file,
             zoom_locked: config.zoom_locked,
             slideshow_interval_secs: config.slideshow_interval_secs.max(1),
             library: ImageLibrary::new(config.sort_by, config.sort_order),
@@ -470,6 +472,16 @@ impl ImageViewer {
 
         if let Some(path) = initial_path {
             viewer.open_path(&path, Some(window), cx);
+        } else if viewer.open_last_file {
+            if let Some(last_file) = viewer.config.last_opened_file.clone() {
+                if last_file.is_file() {
+                    viewer.open_path(&last_file, Some(window), cx);
+                }
+            } else if let Some(last_dir) = viewer.config.last_opened_dir.clone() {
+                if last_dir.is_dir() {
+                    viewer.open_path(&last_dir, Some(window), cx);
+                }
+            }
         }
 
         viewer
@@ -493,12 +505,17 @@ impl ImageViewer {
         self.config.always_on_top = self.always_on_top;
         self.config.frameless_mode = self.frameless_mode;
         self.config.zoom_locked = self.zoom_locked;
+        self.config.open_last_file = self.open_last_file;
         self.config.sort_by = self.library.sort_by;
         self.config.sort_order = self.library.sort_order;
         self.config.slideshow_interval_secs = self.slideshow_interval_secs;
         if let Some(dir) = &self.library.current_dir {
             self.config.last_opened_dir =
                 Some(PathBuf::from(crate::library::clean_display_path(dir)));
+        }
+        if let Some(cur) = &self.current {
+            self.config.last_opened_file =
+                Some(PathBuf::from(crate::library::clean_display_path(&cur.path)));
         }
         if !self.frameless_mode {
             if let Some(win) = window {
@@ -3162,6 +3179,12 @@ impl ImageViewer {
         cx.notify();
     }
 
+    pub fn toggle_open_last_file(&mut self, cx: &mut Context<Self>) {
+        self.open_last_file = !self.open_last_file;
+        self.persist_config(None);
+        cx.notify();
+    }
+
     pub fn settings_toggle_extension(&mut self, ext: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self
             .config
@@ -3336,6 +3359,7 @@ impl ImageViewer {
         self.always_on_top = cfg.always_on_top;
         self.frameless_mode = cfg.frameless_mode;
         self.zoom_locked = cfg.zoom_locked;
+        self.open_last_file = cfg.open_last_file;
         self.slideshow_interval_secs = cfg.slideshow_interval_secs.max(1);
         self.library.sort_by = cfg.sort_by;
         self.library.sort_order = cfg.sort_order;

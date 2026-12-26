@@ -529,6 +529,15 @@ fn render_general_tab(
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_zoom_lock(cx))),
                 )
+                .child(
+                    toggle_row(
+                        "toggle-open-last-file",
+                        s.settings_open_last_file,
+                        viewer.open_last_file,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_open_last_file(cx))),
+                )
                 .child(div().h(px(1.0)).bg(theme.border))
                 .child(
                     div()
