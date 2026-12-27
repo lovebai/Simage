@@ -1,5 +1,10 @@
 /target
 /dist
+/msix/dist
+/msix/*.msix
+/msix/*.msixbundle
+/msix/*.pfx
+/msix/*.cer
 Cargo.lock
 *.pdb
 *.log
