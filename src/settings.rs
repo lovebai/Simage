@@ -541,6 +541,17 @@ fn render_general_tab(
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_open_last_file(cx))),
                 )
+                .child(
+                    toggle_row(
+                        "toggle-remember-window-size",
+                        s.settings_remember_window_size,
+                        viewer.remember_window_size,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_remember_window_size(window, cx)
+                    })),
+                )
                 .child(div().h(px(1.0)).bg(theme.border))
                 .child(
                     div()

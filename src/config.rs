@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1240.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 820.0;
+pub const MIN_WINDOW_WIDTH: f32 = 480.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 320.0;
+pub const MAX_WINDOW_WIDTH: f32 = 7680.0;
+pub const MAX_WINDOW_HEIGHT: f32 = 4320.0;
+
 pub const DEFAULT_ASSOCIATED_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tif", ".tiff", ".svg", ".avif",
     ".jxl", ".heic", ".heif", ".dng", ".cr2", ".nef", ".arw", ".qoi", ".tga",
@@ -23,11 +30,13 @@ pub struct AppConfig {
     pub frameless_mode: bool,
     pub zoom_locked: bool,
     pub open_last_file: bool,
+    pub remember_window_size: bool,
     pub sort_by: SortBy,
     pub sort_order: SortOrder,
     pub slideshow_interval_secs: u64,
     pub window_width: f32,
     pub window_height: f32,
+    pub window_maximized: bool,
     pub last_opened_dir: Option<PathBuf>,
     pub last_opened_file: Option<PathBuf>,
     pub associated_extensions: Vec<String>,
@@ -46,11 +55,13 @@ impl Default for AppConfig {
             frameless_mode: false,
             zoom_locked: false,
             open_last_file: false,
+            remember_window_size: true,
             sort_by: SortBy::Name,
             sort_order: SortOrder::Asc,
             slideshow_interval_secs: 3,
-            window_width: 1240.0,
-            window_height: 820.0,
+            window_width: DEFAULT_WINDOW_WIDTH,
+            window_height: DEFAULT_WINDOW_HEIGHT,
+            window_maximized: false,
             last_opened_dir: None,
             last_opened_file: None,
             associated_extensions: DEFAULT_ASSOCIATED_EXTENSIONS
@@ -64,6 +75,29 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn config_path() -> Option<PathBuf> {
         dirs::config_dir().map(|dir| dir.join("Simage").join("config.json"))
+    }
+
+    pub fn initial_window_size(&self) -> (f32, f32) {
+        if self.remember_window_size {
+            let w = if self.window_width.is_finite() {
+                self.window_width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
+            } else {
+                DEFAULT_WINDOW_WIDTH
+            };
+            let h = if self.window_height.is_finite() {
+                self.window_height
+                    .clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT)
+            } else {
+                DEFAULT_WINDOW_HEIGHT
+            };
+            (w, h)
+        } else {
+            (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+        }
+    }
+
+    pub fn initial_window_maximized(&self) -> bool {
+        self.remember_window_size && self.window_maximized && !self.frameless_mode
     }
 
     pub fn load() -> Self {
@@ -151,5 +185,41 @@ mod tests {
             loaded.last_opened_file,
             Some(PathBuf::from(r"C:\Pictures\demo.png"))
         );
+    }
+
+    #[test]
+    fn test_remember_window_size_toggle_and_bounds() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.remember_window_size);
+        assert_eq!(
+            cfg.initial_window_size(),
+            (super::DEFAULT_WINDOW_WIDTH, super::DEFAULT_WINDOW_HEIGHT)
+        );
+        assert!(!cfg.initial_window_maximized());
+
+        cfg.window_width = 1600.0;
+        cfg.window_height = 960.0;
+        cfg.window_maximized = true;
+        assert_eq!(cfg.initial_window_size(), (1600.0, 960.0));
+        assert!(cfg.initial_window_maximized());
+
+        // Frameless mode overrides maximized startup
+        cfg.frameless_mode = true;
+        assert!(!cfg.initial_window_maximized());
+        cfg.frameless_mode = false;
+
+        // Disabling remember_window_size falls back to defaults
+        cfg.remember_window_size = false;
+        assert_eq!(
+            cfg.initial_window_size(),
+            (super::DEFAULT_WINDOW_WIDTH, super::DEFAULT_WINDOW_HEIGHT)
+        );
+        assert!(!cfg.initial_window_maximized());
+
+        // Legacy configs without remember_window_size default to true
+        let legacy: AppConfig =
+            serde_json::from_str(r#"{"window_width": 900.0, "window_height": 600.0}"#).unwrap();
+        assert!(legacy.remember_window_size);
+        assert_eq!(legacy.initial_window_size(), (900.0, 600.0));
     }
 }

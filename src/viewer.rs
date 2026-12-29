@@ -295,6 +295,7 @@ pub struct ImageViewer {
     pub needs_window_fit: bool,
     pub always_on_top: bool,
     pub open_last_file: bool,
+    pub remember_window_size: bool,
 
     // Slideshow
     pub slideshow_active: bool,
@@ -324,6 +325,8 @@ pub struct ImageViewer {
     pub _fullres_task: Option<Task<()>>,
     pub _idle_trim_task: Option<Task<()>>,
     pub _heif_install_task: Option<Task<()>>,
+    pub window_bounds_save_gen: u64,
+    pub _window_bounds_save_task: Option<Task<()>>,
 }
 
 impl ImageViewer {
@@ -353,6 +356,7 @@ impl ImageViewer {
             show_info: config.show_info,
             always_on_top: config.always_on_top,
             open_last_file: config.open_last_file,
+            remember_window_size: config.remember_window_size,
             zoom_locked: config.zoom_locked,
             slideshow_interval_secs: config.slideshow_interval_secs.max(1),
             library: ImageLibrary::new(config.sort_by, config.sort_order),
@@ -424,6 +428,8 @@ impl ImageViewer {
             _fullres_task: None,
             _idle_trim_task: None,
             _heif_install_task: None,
+            window_bounds_save_gen: 0,
+            _window_bounds_save_task: None,
         };
 
         if initial_frameless {
@@ -447,6 +453,13 @@ impl ImageViewer {
             })
             .detach();
         }
+
+        cx.observe_window_bounds(window, |viewer, window, cx| {
+            if viewer.capture_window_size(window) {
+                viewer.schedule_window_bounds_save(cx);
+            }
+        })
+        .detach();
 
         let viewer_weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -495,6 +508,49 @@ impl ImageViewer {
         Theme::from_mode(self.theme_mode)
     }
 
+    fn capture_window_size(&mut self, window: &Window) -> bool {
+        if !self.remember_window_size
+            || self.frameless_mode
+            || self.window_fit_mode
+            || window.is_fullscreen()
+        {
+            return false;
+        }
+        let maximized = window.is_maximized();
+        let mut changed = self.config.window_maximized != maximized;
+        self.config.window_maximized = maximized;
+        if !maximized {
+            let vp = window.viewport_size();
+            let w = f32::from(vp.width);
+            let h = f32::from(vp.height);
+            if w >= crate::config::MIN_WINDOW_WIDTH && h >= crate::config::MIN_WINDOW_HEIGHT {
+                if (self.config.window_width - w).abs() > 0.5
+                    || (self.config.window_height - h).abs() > 0.5
+                {
+                    self.config.window_width = w;
+                    self.config.window_height = h;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn schedule_window_bounds_save(&mut self, cx: &mut Context<Self>) {
+        self.window_bounds_save_gen = self.window_bounds_save_gen.wrapping_add(1);
+        let save_gen = self.window_bounds_save_gen;
+        self._window_bounds_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let _ = this.update(cx, |viewer, _| {
+                if viewer.window_bounds_save_gen == save_gen && viewer.remember_window_size {
+                    viewer.config.save();
+                }
+            });
+        }));
+    }
+
     pub fn persist_config(&mut self, window: Option<&Window>) {
         self.config.language = self.language;
         self.config.theme = self.theme_mode;
@@ -506,6 +562,7 @@ impl ImageViewer {
         self.config.frameless_mode = self.frameless_mode;
         self.config.zoom_locked = self.zoom_locked;
         self.config.open_last_file = self.open_last_file;
+        self.config.remember_window_size = self.remember_window_size;
         self.config.sort_by = self.library.sort_by;
         self.config.sort_order = self.library.sort_order;
         self.config.slideshow_interval_secs = self.slideshow_interval_secs;
@@ -517,16 +574,8 @@ impl ImageViewer {
             self.config.last_opened_file =
                 Some(PathBuf::from(crate::library::clean_display_path(&cur.path)));
         }
-        if !self.frameless_mode {
-            if let Some(win) = window {
-                let vp = win.viewport_size();
-                let w = f32::from(vp.width);
-                let h = f32::from(vp.height);
-                if w >= 400.0 && h >= 300.0 {
-                    self.config.window_width = w;
-                    self.config.window_height = h;
-                }
-            }
+        if let Some(win) = window {
+            let _ = self.capture_window_size(win);
         }
         self.config.save();
     }
@@ -3185,6 +3234,12 @@ impl ImageViewer {
         cx.notify();
     }
 
+    pub fn toggle_remember_window_size(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.remember_window_size = !self.remember_window_size;
+        self.persist_config(Some(window));
+        cx.notify();
+    }
+
     pub fn settings_toggle_extension(&mut self, ext: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self
             .config
@@ -3360,6 +3415,7 @@ impl ImageViewer {
         self.frameless_mode = cfg.frameless_mode;
         self.zoom_locked = cfg.zoom_locked;
         self.open_last_file = cfg.open_last_file;
+        self.remember_window_size = cfg.remember_window_size;
         self.slideshow_interval_secs = cfg.slideshow_interval_secs.max(1);
         self.library.sort_by = cfg.sort_by;
         self.library.sort_order = cfg.sort_order;

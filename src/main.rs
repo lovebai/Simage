@@ -58,22 +58,30 @@ fn main() {
 
     let initial_path = arg1.map(PathBuf::from);
     let config = AppConfig::load();
-    let win_w = config.window_width.clamp(640.0, 2400.0);
-    let win_h = config.window_height.clamp(420.0, 1600.0);
+    let (win_w, win_h) = config.initial_window_size();
+    let start_maximized = config.initial_window_maximized();
 
     application()
         .with_assets(SimageAssets)
         .run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
+            let window_bounds = if start_maximized {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            };
 
             cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(window_bounds),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Simage".into()),
                         ..Default::default()
                     }),
-                    window_min_size: Some(size(px(480.0), px(320.0))),
+                    window_min_size: Some(size(
+                        px(config::MIN_WINDOW_WIDTH),
+                        px(config::MIN_WINDOW_HEIGHT),
+                    )),
                     ..Default::default()
                 },
                 move |window, cx| cx.new(|cx| ImageViewer::new(initial_path, config, window, cx)),
