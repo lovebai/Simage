@@ -36,13 +36,6 @@ impl Language {
             Language::En => Language::Zh,
         }
     }
-
-    pub fn short_label(self) -> &'static str {
-        match self {
-            Language::Zh => "中",
-            Language::En => "EN",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]

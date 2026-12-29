@@ -649,16 +649,6 @@ fn render_toolbar(
                 )
                 .child(toolbar_divider(theme))
                 .child(
-                    text_btn(
-                        "btn-lang",
-                        viewer.language.short_label(),
-                        s.switch_lang,
-                        false,
-                        theme,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
-                )
-                .child(
                     icon_btn(
                         "btn-theme",
                         "icons/sun_moon.svg",
