@@ -31,6 +31,7 @@ pub struct AppConfig {
     pub zoom_locked: bool,
     pub open_last_file: bool,
     pub remember_window_size: bool,
+    pub ignore_hidden_files: bool,
     pub sort_by: SortBy,
     pub sort_order: SortOrder,
     pub slideshow_interval_secs: u64,
@@ -56,6 +57,7 @@ impl Default for AppConfig {
             zoom_locked: false,
             open_last_file: false,
             remember_window_size: true,
+            ignore_hidden_files: false,
             sort_by: SortBy::Name,
             sort_order: SortOrder::Asc,
             slideshow_interval_secs: 3,
@@ -171,6 +173,7 @@ mod tests {
         cfg.slideshow_interval_secs = 7;
         cfg.zoom_locked = true;
         cfg.open_last_file = true;
+        cfg.ignore_hidden_files = true;
         cfg.last_opened_file = Some(PathBuf::from(r"C:\Pictures\demo.png"));
 
         cfg.export_to_path(&tmp).expect("export config");
@@ -181,6 +184,7 @@ mod tests {
         assert_eq!(loaded.slideshow_interval_secs, 7);
         assert!(loaded.zoom_locked);
         assert!(loaded.open_last_file);
+        assert!(loaded.ignore_hidden_files);
         assert_eq!(
             loaded.last_opened_file,
             Some(PathBuf::from(r"C:\Pictures\demo.png"))

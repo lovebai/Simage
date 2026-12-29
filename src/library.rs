@@ -696,6 +696,29 @@ pub fn format_file_size(bytes: u64) -> String {
     }
 }
 
+/// Returns `true` if `path` has the OS hidden attribute (Windows `FILE_ATTRIBUTE_HIDDEN`)
+/// or follows the Unix dot-file convention on non-Windows platforms.
+pub fn is_hidden_path(path: &Path, meta: Option<&fs::Metadata>) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        if let Some(m) = meta {
+            return (m.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0;
+        }
+        fs::metadata(path)
+            .map(|m| (m.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = meta;
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name.starts_with('.') && name != "." && name != "..")
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ImageLibrary {
     pub files: Vec<PathBuf>,
@@ -703,13 +726,15 @@ pub struct ImageLibrary {
     pub current_dir: Option<PathBuf>,
     pub sort_by: SortBy,
     pub sort_order: SortOrder,
+    pub ignore_hidden_files: bool,
 }
 
 impl ImageLibrary {
-    pub fn new(sort_by: SortBy, sort_order: SortOrder) -> Self {
+    pub fn new(sort_by: SortBy, sort_order: SortOrder, ignore_hidden_files: bool) -> Self {
         Self {
             sort_by,
             sort_order,
+            ignore_hidden_files,
             ..Default::default()
         }
     }
@@ -783,21 +808,53 @@ impl ImageLibrary {
     pub fn open_path(&mut self, path: &Path) -> Option<PathBuf> {
         let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if canonical.is_dir() {
+            if self.ignore_hidden_files && is_hidden_path(&canonical, None) {
+                return None;
+            }
             self.scan_directory(&canonical, None)
         } else if canonical.is_file() {
             if !is_supported_image(&canonical) {
                 return None;
             }
+            if self.ignore_hidden_files && is_hidden_path(&canonical, None) {
+                return None;
+            }
             let dir = canonical.parent()?.to_path_buf();
+            if self.ignore_hidden_files && is_hidden_path(&dir, None) {
+                return None;
+            }
             self.scan_directory(&dir, Some(&canonical))
         } else {
             None
         }
     }
 
+    /// Re-scan the currently opened directory (e.g. after toggling `ignore_hidden_files`),
+    /// preserving the active image when still visible or clearing the library if nothing remains.
+    pub fn rescan_current_dir(&mut self) -> Option<PathBuf> {
+        let dir = self.current_dir.clone()?;
+        let prev_current = self.current_path().cloned();
+        if self.ignore_hidden_files && is_hidden_path(&dir, None) {
+            self.files.clear();
+            self.current_index = None;
+            return None;
+        }
+        if let Some(target) = self.scan_directory(&dir, prev_current.as_deref()) {
+            Some(target)
+        } else {
+            self.files.clear();
+            self.current_index = None;
+            None
+        }
+    }
+
     fn scan_directory(&mut self, dir: &Path, target_file: Option<&Path>) -> Option<PathBuf> {
+        if self.ignore_hidden_files && is_hidden_path(dir, None) {
+            return None;
+        }
         let sort_by = self.sort_by;
         let desc = self.sort_order == SortOrder::Desc;
+        let ignore_hidden = self.ignore_hidden_files;
 
         // Collect entries and reuse DirEntry::metadata() (avoids redundant stat syscalls on Windows)
         let mut keyed: Vec<(PathBuf, SystemTime, u64)> = fs::read_dir(dir)
@@ -810,6 +867,9 @@ impl ImageLibrary {
                 }
                 let meta = entry.metadata().ok()?;
                 if !meta.is_file() {
+                    return None;
+                }
+                if ignore_hidden && is_hidden_path(&path, Some(&meta)) {
                     return None;
                 }
                 let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -1071,5 +1131,75 @@ mod tests {
         assert_eq!(comfy.source, "ComfyUI");
         assert!(comfy.prompt.is_some());
         assert!(comfy.params.as_deref().unwrap_or("").contains("Steps: 20"));
+    }
+
+    #[test]
+    fn test_ignore_hidden_files_and_folders() {
+        let base = std::env::temp_dir().join(format!(
+            "simage_hidden_filter_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let visible_img = base.join("visible.png");
+        let hidden_img = base.join(if cfg!(target_os = "windows") {
+            "secret.png"
+        } else {
+            ".secret.png"
+        });
+        let hidden_dir = base.join(if cfg!(target_os = "windows") {
+            "hidden_folder"
+        } else {
+            ".hidden_folder"
+        });
+        let img_in_hidden_dir = hidden_dir.join("inside.png");
+
+        std::fs::create_dir_all(&hidden_dir).unwrap();
+        std::fs::write(&visible_img, b"fake").unwrap();
+        std::fs::write(&hidden_img, b"fake").unwrap();
+        std::fs::write(&img_in_hidden_dir, b"fake").unwrap();
+
+        #[cfg(target_os = "windows")]
+        {
+            let status1 = std::process::Command::new("attrib")
+                .arg("+H")
+                .arg(&hidden_img)
+                .status()
+                .expect("attrib +H hidden file");
+            assert!(status1.success());
+            let status2 = std::process::Command::new("attrib")
+                .arg("+H")
+                .arg(&hidden_dir)
+                .status()
+                .expect("attrib +H hidden dir");
+            assert!(status2.success());
+        }
+
+        // When ignore_hidden_files is false, both files and hidden folder are accessible
+        let mut lib_all = super::ImageLibrary::new(super::SortBy::Name, super::SortOrder::Asc, false);
+        assert!(lib_all.open_path(&base).is_some());
+        assert_eq!(lib_all.len(), 2);
+        assert!(lib_all.open_path(&hidden_dir).is_some());
+
+        // When ignore_hidden_files is true, hidden file & hidden folder are excluded
+        let mut lib_filtered = super::ImageLibrary::new(super::SortBy::Name, super::SortOrder::Asc, true);
+        let opened = lib_filtered.open_path(&base).expect("visible image opened");
+        assert_eq!(opened.file_name().unwrap(), "visible.png");
+        assert_eq!(lib_filtered.len(), 1);
+        assert!(lib_filtered.open_path(&hidden_img).is_none());
+        assert!(lib_filtered.open_path(&hidden_dir).is_none());
+        assert!(lib_filtered.open_path(&img_in_hidden_dir).is_none());
+
+        // Rescanning after toggling filter on/off updates the file list
+        lib_filtered.ignore_hidden_files = false;
+        assert!(lib_filtered.rescan_current_dir().is_some());
+        assert_eq!(lib_filtered.len(), 2);
+
+        lib_filtered.ignore_hidden_files = true;
+        assert!(lib_filtered.rescan_current_dir().is_some());
+        assert_eq!(lib_filtered.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

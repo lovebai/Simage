@@ -552,6 +552,17 @@ fn render_general_tab(
                         this.toggle_remember_window_size(window, cx)
                     })),
                 )
+                .child(
+                    toggle_row(
+                        "toggle-ignore-hidden-files",
+                        s.settings_ignore_hidden_files,
+                        viewer.ignore_hidden_files,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_ignore_hidden_files(window, cx)
+                    })),
+                )
                 .child(div().h(px(1.0)).bg(theme.border))
                 .child(
                     div()

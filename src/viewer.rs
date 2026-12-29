@@ -296,6 +296,7 @@ pub struct ImageViewer {
     pub always_on_top: bool,
     pub open_last_file: bool,
     pub remember_window_size: bool,
+    pub ignore_hidden_files: bool,
 
     // Slideshow
     pub slideshow_active: bool,
@@ -357,9 +358,14 @@ impl ImageViewer {
             always_on_top: config.always_on_top,
             open_last_file: config.open_last_file,
             remember_window_size: config.remember_window_size,
+            ignore_hidden_files: config.ignore_hidden_files,
             zoom_locked: config.zoom_locked,
             slideshow_interval_secs: config.slideshow_interval_secs.max(1),
-            library: ImageLibrary::new(config.sort_by, config.sort_order),
+            library: ImageLibrary::new(
+                config.sort_by,
+                config.sort_order,
+                config.ignore_hidden_files,
+            ),
             config,
             cache: ImageLruCache::new(3, 64 * 1024 * 1024),
             meta_cache: HashMap::new(),
@@ -563,6 +569,7 @@ impl ImageViewer {
         self.config.zoom_locked = self.zoom_locked;
         self.config.open_last_file = self.open_last_file;
         self.config.remember_window_size = self.remember_window_size;
+        self.config.ignore_hidden_files = self.ignore_hidden_files;
         self.config.sort_by = self.library.sort_by;
         self.config.sort_order = self.library.sort_order;
         self.config.slideshow_interval_secs = self.slideshow_interval_secs;
@@ -955,7 +962,14 @@ impl ImageViewer {
             self.persist_config(window.as_deref());
             self.load_image(target, window, cx);
         } else {
-            let msg = if path.is_dir() {
+            let is_hidden_blocked = self.ignore_hidden_files
+                && (crate::library::is_hidden_path(path, None)
+                    || path
+                        .parent()
+                        .is_some_and(|p| crate::library::is_hidden_path(p, None)));
+            let msg = if is_hidden_blocked {
+                self.s().toast_hidden_ignored
+            } else if path.is_dir() {
                 self.s().toast_empty_folder
             } else {
                 self.s().toast_unsupported
@@ -3240,6 +3254,50 @@ impl ImageViewer {
         cx.notify();
     }
 
+    pub fn toggle_ignore_hidden_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ignore_hidden_files = !self.ignore_hidden_files;
+        self.library.ignore_hidden_files = self.ignore_hidden_files;
+        self.persist_config(Some(window));
+        self.refresh_library_after_filter_change(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_library_after_filter_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.current_dir.is_none() {
+            return;
+        }
+        let prev_path = self.current.as_ref().map(|c| c.path.clone());
+        match self.library.rescan_current_dir() {
+            Some(target) => {
+                for old_thumb in self.thumbnails.drain_all() {
+                    cx.drop_image(old_thumb, Some(window));
+                }
+                self.pending_thumbs.clear();
+                if prev_path.as_ref() != Some(&target) {
+                    self.load_image(target, Some(window), cx);
+                } else {
+                    self.schedule_visible_thumbnails(cx);
+                }
+            }
+            None => {
+                for old_thumb in self.thumbnails.drain_all() {
+                    cx.drop_image(old_thumb, Some(window));
+                }
+                for evicted in self.cache.retain_only(None) {
+                    cx.drop_image(evicted.render_image, Some(window));
+                }
+                self.pending_thumbs.clear();
+                if let Some(old) = self.current.take() {
+                    self.drop_loaded_display(old, Some(window), cx);
+                }
+                self.loading_path = None;
+                self.error_message = None;
+                self.error_needs_heif_plugin = false;
+                self.reset_animation_state(cx);
+            }
+        }
+    }
+
     pub fn settings_toggle_extension(&mut self, ext: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self
             .config
@@ -3404,6 +3462,7 @@ impl ImageViewer {
         let frameless_changed = self.frameless_mode != cfg.frameless_mode;
         let theme_changed = self.theme_mode != cfg.theme;
         let topmost_changed = self.always_on_top != cfg.always_on_top;
+        let hidden_filter_changed = self.ignore_hidden_files != cfg.ignore_hidden_files;
 
         self.language = cfg.language;
         self.theme_mode = cfg.theme;
@@ -3416,9 +3475,11 @@ impl ImageViewer {
         self.zoom_locked = cfg.zoom_locked;
         self.open_last_file = cfg.open_last_file;
         self.remember_window_size = cfg.remember_window_size;
+        self.ignore_hidden_files = cfg.ignore_hidden_files;
         self.slideshow_interval_secs = cfg.slideshow_interval_secs.max(1);
         self.library.sort_by = cfg.sort_by;
         self.library.sort_order = cfg.sort_order;
+        self.library.ignore_hidden_files = cfg.ignore_hidden_files;
         self.config = cfg;
 
         if theme_changed {
@@ -3433,6 +3494,9 @@ impl ImageViewer {
             }
         }
         self.persist_config(Some(window));
+        if hidden_filter_changed {
+            self.refresh_library_after_filter_change(window, cx);
+        }
         cx.notify();
     }
 

@@ -112,6 +112,7 @@ pub struct Strings {
     pub settings_zoom_locked: &'static str,
     pub settings_open_last_file: &'static str,
     pub settings_remember_window_size: &'static str,
+    pub settings_ignore_hidden_files: &'static str,
     pub settings_slideshow_interval: &'static str,
     pub settings_codecs_section: &'static str,
     pub settings_codec_avif: &'static str,
@@ -312,6 +313,7 @@ pub struct Strings {
     // Toasts
     pub toast_unsupported: &'static str,
     pub toast_empty_folder: &'static str,
+    pub toast_hidden_ignored: &'static str,
     pub toast_reloaded: &'static str,
     pub toast_flip_h: &'static str,
     pub toast_flip_v: &'static str,
@@ -412,6 +414,7 @@ pub fn tr(lang: Language) -> Strings {
             settings_zoom_locked: "切图时锁定缩放比例",
             settings_open_last_file: "启动时自动打开上次查看的图片",
             settings_remember_window_size: "记忆上次窗口大小",
+            settings_ignore_hidden_files: "忽略隐藏文件与文件夹",
             settings_slideshow_interval: "幻灯片切换间隔",
             settings_codecs_section: "内置与插件解码器",
             settings_codec_avif: "AVIF (AV1) 解码器",
@@ -596,6 +599,7 @@ pub fn tr(lang: Language) -> Strings {
 
             toast_unsupported: "不支持的文件格式或无法读取",
             toast_empty_folder: "该文件夹中没有受支持的图片",
+            toast_hidden_ignored: "已忽略隐藏文件或隐藏文件夹",
             toast_reloaded: "已重新加载图片",
             toast_flip_h: "已水平翻转",
             toast_flip_v: "已垂直翻转",
@@ -693,6 +697,7 @@ pub fn tr(lang: Language) -> Strings {
             settings_zoom_locked: "Lock zoom across images",
             settings_open_last_file: "Reopen last viewed image on startup",
             settings_remember_window_size: "Remember window size",
+            settings_ignore_hidden_files: "Ignore hidden files and folders",
             settings_slideshow_interval: "Slideshow interval",
             settings_codecs_section: "Codecs & Plugins",
             settings_codec_avif: "AVIF (AV1) Decoder",
@@ -877,6 +882,7 @@ pub fn tr(lang: Language) -> Strings {
 
             toast_unsupported: "Unsupported file format",
             toast_empty_folder: "No supported images found in this folder",
+            toast_hidden_ignored: "Ignored hidden file or folder",
             toast_reloaded: "Reloaded image",
             toast_flip_h: "Flipped horizontally",
             toast_flip_v: "Flipped vertically",
