@@ -282,6 +282,17 @@ code, pre, kbd {
   box-shadow: 0 14px 30px rgba(59, 130, 246, 0.42);
 }
 
+.btn-store {
+  background: linear-gradient(135deg, #0078d4 0%, #0067b8 100%);
+  color: #ffffff;
+  box-shadow: 0 10px 26px rgba(0, 120, 212, 0.34);
+}
+
+.btn-store:hover {
+  background: linear-gradient(135deg, #1084dd 0%, #0072c6 100%);
+  box-shadow: 0 14px 30px rgba(0, 120, 212, 0.44);
+}
+
 .btn-secondary {
   background: var(--surface);
   border-color: var(--border);

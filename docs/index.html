@@ -72,13 +72,19 @@
         </p>
 
         <div class="hero-cta">
+          <a href="https://apps.microsoft.com/detail/9pgzhrfh3ql5" target="_blank" rel="noopener" class="btn btn-store">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+              <path d="M2 3h9v9H2V3zm11 0h9v9h-9V3zM2 14h9v9H2v-9zm11 0h9v9h-9v-9z"/>
+            </svg>
+            <span data-i18n="hero.msStore">Microsoft Store 获取</span>
+          </a>
           <a id="btn-download-x64" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-primary">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="7 10 12 15 17 10"></polyline>
               <line x1="12" y1="15" x2="12" y2="3"></line>
             </svg>
-            <span data-i18n="hero.downloadX64">下载 Windows 安装包 (x64)</span>
+            <span data-i18n="hero.downloadX64">GitHub 下载 Windows (x64)</span>
           </a>
           <a id="btn-download-arm64" href="#download" class="btn btn-secondary">
             <span data-i18n="hero.downloadArm64">ARM64 / macOS / Linux</span>
@@ -289,11 +295,17 @@
           <div class="dl-card featured">
             <div class="dl-badge" data-i18n="dl.recommended">推荐</div>
             <h3>Windows x64 &amp; ARM64</h3>
-            <p class="dl-sub" data-i18n="dl.x64Desc">适用于 Windows 10 / 11（Intel / AMD x64 与骁龙 ARM64）。安装包内置 HEIF 插件与右键菜单集成，亦支持 Scoop 安装。</p>
+            <p class="dl-sub" data-i18n="dl.x64Desc">适用于 Windows 10 / 11（x64 与 ARM64）。支持 Microsoft Store 一键安装自动更新，亦提供 GitHub 安装包（内置 HEIF 插件）、便携版与 Scoop。</p>
             <div class="dl-actions">
-              <a id="dl-x64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-block" data-i18n="dl.installer">下载 Windows x64 安装程序 (.exe)</a>
-              <a id="dl-arm64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary btn-block" data-i18n="dl.installerArm64">下载 Windows ARM64 安装程序 (.exe)</a>
-              <a id="dl-x64-zip" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.portable">下载 Windows 便携版 (.zip)</a>
+              <a href="https://apps.microsoft.com/detail/9pgzhrfh3ql5" target="_blank" rel="noopener" class="btn btn-store btn-block">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                  <path d="M2 3h9v9H2V3zm11 0h9v9h-9V3zM2 14h9v9H2v-9zm11 0h9v9h-9v-9z"/>
+                </svg>
+                <span data-i18n="dl.msStore">从 Microsoft Store 获取（自动更新）</span>
+              </a>
+              <a id="dl-x64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-block" data-i18n="dl.installer">GitHub 下载 Windows x64 安装程序 (.exe)</a>
+              <a id="dl-arm64-setup" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-secondary btn-block" data-i18n="dl.installerArm64">GitHub 下载 Windows ARM64 安装程序 (.exe)</a>
+              <a id="dl-x64-zip" href="https://github.com/lovebai/Simage/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost btn-block" data-i18n="dl.portable">GitHub 下载 Windows 便携版 (.zip)</a>
             </div>
           </div>
 
@@ -332,6 +344,7 @@
         <span data-i18n="footer.license">基于 GPL-3.0 开源协议发布</span>
       </div>
       <div class="footer-links">
+        <a href="https://apps.microsoft.com/detail/9pgzhrfh3ql5" target="_blank" rel="noopener">Microsoft Store</a>
         <a href="https://github.com/lovebai/Simage" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/lovebai/Simage/releases" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/lovebai/Simage/issues" target="_blank" rel="noopener" data-i18n="footer.issues">反馈问题</a>
