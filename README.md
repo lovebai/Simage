@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://apps.microsoft.com/detail/9pgzhrfh3ql5"><img src="https://img.shields.io/badge/Microsoft_Store-Download-0078D4?style=flat-square&logo=microsoftstore&logoColor=white" alt="Microsoft Store" /></a>
   <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/github/v/release/lovebai/Simage?style=flat-square&color=2563eb" alt="GitHub Release" /></a>
   <a href="https://github.com/lovebai/Simage/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/lovebai/Simage/release.yml?style=flat-square" alt="Build Status" /></a>
   <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
@@ -100,7 +101,17 @@
 
 ---
 
-## Installation (Scoop)
+## Installation
+
+### Microsoft Store (Recommended for Windows)
+
+<a href="https://apps.microsoft.com/detail/9pgzhrfh3ql5">
+  <img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft Store" />
+</a>
+
+Install Simage directly from the [Microsoft Store](https://apps.microsoft.com/detail/9pgzhrfh3ql5) for automatic updates on Windows 10 / 11.
+
+### Scoop (Windows x64 & ARM64)
 
 This repository includes a built-in Scoop Bucket ([bucket/simage.json](bucket/simage.json)) supporting both **Windows x64** and **Windows ARM64**:
 
@@ -109,7 +120,11 @@ scoop bucket add simage https://github.com/lovebai/Simage
 scoop install simage/simage
 ```
 
-To register the Windows Explorer context menu and default file associations via CLI:
+### GitHub Releases (Windows / macOS / Linux)
+
+Download installers (`.exe`, `.dmg`, `.deb`) or portable archives (`.zip`, `.tar.gz`) from [GitHub Releases](https://github.com/lovebai/Simage/releases).
+
+To register the Windows Explorer context menu and default file associations via CLI (for Scoop / portable builds):
 
 ```powershell
 simage --register

@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://apps.microsoft.com/detail/9pgzhrfh3ql5"><img src="https://img.shields.io/badge/Microsoft_Store-下载安装-0078D4?style=flat-square&logo=microsoftstore&logoColor=white" alt="Microsoft Store" /></a>
   <a href="https://github.com/lovebai/Simage/releases"><img src="https://img.shields.io/github/v/release/lovebai/Simage?style=flat-square&color=2563eb" alt="GitHub Release" /></a>
   <a href="https://github.com/lovebai/Simage/actions/workflows/release.yml"><img src="https://img.shields.io/github/actions/workflow/status/lovebai/Simage/release.yml?style=flat-square" alt="Build Status" /></a>
   <a href="https://github.com/lovebai/Simage"><img src="https://img.shields.io/badge/Rust-GPUI%200.3-orange?style=flat-square" alt="Rust + GPUI" /></a>
@@ -100,7 +101,17 @@
 
 ---
 
-## 安装 (Scoop)
+## 安装方式
+
+### Microsoft Store（Windows 推荐）
+
+<a href="https://apps.microsoft.com/detail/9pgzhrfh3ql5">
+  <img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="200" alt="从 Microsoft Store 获取" />
+</a>
+
+前往 [Microsoft Store](https://apps.microsoft.com/detail/9pgzhrfh3ql5) 一键安装，支持 Windows 10 / 11 自动更新。
+
+### Scoop（Windows x64 & ARM64）
 
 本仓库已内置 Scoop Bucket（[bucket/simage.json](bucket/simage.json)），原生支持 **Windows x64** 与 **Windows ARM64** 一键安装与自动更新：
 
@@ -109,7 +120,11 @@ scoop bucket add simage https://github.com/lovebai/Simage
 scoop install simage/simage
 ```
 
-安装完成后，如需注册 Windows 右键菜单与图片文件关联，可执行：
+### GitHub Releases（Windows / macOS / Linux）
+
+前往 [GitHub Releases](https://github.com/lovebai/Simage/releases) 下载对应平台的安装包（`.exe` / `.dmg` / `.deb`）或便携压缩包（`.zip` / `.tar.gz`）。
+
+使用 Scoop 或便携版时，如需注册 Windows 右键菜单与图片文件关联，可执行：
 
 ```powershell
 simage --register
