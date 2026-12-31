@@ -835,8 +835,273 @@ fn render_assoc_tab(
     s: Strings,
     cx: &mut Context<ImageViewer>,
 ) -> AnyElement {
+    let is_msix = win_ext::is_packaged_msix();
     let selected_count = viewer.config.associated_extensions.len();
     let total_count = DEFAULT_ASSOCIATED_EXTENSIONS.len();
+
+    let assoc_card = if is_msix {
+        setting_card(theme)
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(s.settings_assoc_formats_title),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child(s.settings_assoc_msix_desc),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(
+                        div()
+                            .id("settings-default-apps")
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(theme.accent)
+                            .text_color(gpui::white())
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(|_, _, _| win_ext::open_windows_default_apps())
+                            .child(s.settings_assoc_default_apps),
+                    )
+                    .child(
+                        div()
+                            .id("settings-unregister-assoc")
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(theme.surface)
+                            .hover(move |st| st.bg(theme.surface_hover))
+                            .text_color(theme.text_muted)
+                            .text_xs()
+                            .text_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_unregister_associations(cx)
+                            }))
+                            .child(s.settings_assoc_remove),
+                    ),
+            )
+    } else {
+        setting_card(theme)
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(s.settings_assoc_formats_title),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(theme.surface)
+                                    .text_xs()
+                                    .text_color(theme.text_muted)
+                                    .child(format!("{} / {}", selected_count, total_count)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("assoc-select-all")
+                                    .px(px(9.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.surface)
+                                    .hover(move |st| st.bg(theme.surface_hover))
+                                    .text_xs()
+                                    .text_color(theme.text)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings_select_all_extensions(cx)
+                                    }))
+                                    .child(s.settings_assoc_select_all),
+                            )
+                            .child(
+                                div()
+                                    .id("assoc-clear-all")
+                                    .px(px(9.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.surface)
+                                    .hover(move |st| st.bg(theme.surface_hover))
+                                    .text_xs()
+                                    .text_color(theme.text_muted)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings_clear_all_extensions(cx)
+                                    }))
+                                    .child(s.settings_assoc_clear_all),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child(s.settings_assoc_desc),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .children(DEFAULT_ASSOCIATED_EXTENSIONS.iter().enumerate().map(
+                        |(idx, &ext)| {
+                            let checked = viewer
+                                .config
+                                .associated_extensions
+                                .iter()
+                                .any(|e| e.eq_ignore_ascii_case(ext));
+                            div()
+                                .id(("assoc-ext", idx))
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(if checked {
+                                    theme.accent_soft
+                                } else {
+                                    theme.surface
+                                })
+                                .border_1()
+                                .border_color(if checked {
+                                    theme.accent
+                                } else {
+                                    theme.border
+                                })
+                                .text_xs()
+                                .font_weight(if checked {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .text_color(if checked {
+                                    theme.accent
+                                } else {
+                                    theme.text_muted
+                                })
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.settings_toggle_extension(ext, cx);
+                                }))
+                                .child(format!(
+                                    "{} {}",
+                                    if checked { "✓" } else { "○" },
+                                    ext.trim_start_matches('.').to_ascii_uppercase()
+                                ))
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(
+                        div()
+                            .id("settings-register-assoc")
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(theme.accent)
+                            .text_color(gpui::white())
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_register_associations(cx)
+                            }))
+                            .child(s.settings_assoc_apply),
+                    )
+                    .child(
+                        div()
+                            .id("settings-unregister-assoc")
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(theme.surface)
+                            .hover(move |st| st.bg(theme.surface_hover))
+                            .text_color(theme.text_muted)
+                            .text_xs()
+                            .text_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_unregister_associations(cx)
+                            }))
+                            .child(s.settings_assoc_remove),
+                    )
+                    .child(
+                        div()
+                            .id("settings-default-apps")
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border)
+                            .hover(move |st| st.bg(theme.surface_hover))
+                            .text_xs()
+                            .text_color(theme.accent)
+                            .text_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(|_, _, _| win_ext::open_windows_default_apps())
+                            .child(s.settings_assoc_default_apps),
+                    ),
+            )
+    };
 
     div()
         .w_full()
@@ -845,207 +1110,7 @@ fn render_assoc_tab(
         .flex_col()
         .gap(px(14.0))
         // Card 1: Image File Associations
-        .child(
-            setting_card(theme)
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(s.settings_assoc_formats_title),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(6.0))
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
-                                        .bg(theme.surface)
-                                        .text_xs()
-                                        .text_color(theme.text_muted)
-                                        .child(format!("{} / {}", selected_count, total_count)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .id("assoc-select-all")
-                                        .px(px(9.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(theme.surface)
-                                        .hover(move |st| st.bg(theme.surface_hover))
-                                        .text_xs()
-                                        .text_color(theme.text)
-                                        .cursor(CursorStyle::PointingHand)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings_select_all_extensions(cx)
-                                        }))
-                                        .child(s.settings_assoc_select_all),
-                                )
-                                .child(
-                                    div()
-                                        .id("assoc-clear-all")
-                                        .px(px(9.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(theme.surface)
-                                        .hover(move |st| st.bg(theme.surface_hover))
-                                        .text_xs()
-                                        .text_color(theme.text_muted)
-                                        .cursor(CursorStyle::PointingHand)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings_clear_all_extensions(cx)
-                                        }))
-                                        .child(s.settings_assoc_clear_all),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(theme.text_muted)
-                        .child(s.settings_assoc_desc),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .children(DEFAULT_ASSOCIATED_EXTENSIONS.iter().enumerate().map(
-                            |(idx, &ext)| {
-                                let checked = viewer
-                                    .config
-                                    .associated_extensions
-                                    .iter()
-                                    .any(|e| e.eq_ignore_ascii_case(ext));
-                                div()
-                                    .id(("assoc-ext", idx))
-                                    .px(px(9.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(if checked {
-                                        theme.accent_soft
-                                    } else {
-                                        theme.surface
-                                    })
-                                    .border_1()
-                                    .border_color(if checked {
-                                        theme.accent
-                                    } else {
-                                        theme.border
-                                    })
-                                    .text_xs()
-                                    .font_weight(if checked {
-                                        gpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .text_color(if checked {
-                                        theme.accent
-                                    } else {
-                                        theme.text_muted
-                                    })
-                                    .cursor(CursorStyle::PointingHand)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.settings_toggle_extension(ext, cx);
-                                    }))
-                                    .child(format!(
-                                        "{} {}",
-                                        if checked { "✓" } else { "○" },
-                                        ext.trim_start_matches('.').to_ascii_uppercase()
-                                    ))
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .pt(px(4.0))
-                        .child(
-                            div()
-                                .id("settings-register-assoc")
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .rounded(px(6.0))
-                                .bg(theme.accent)
-                                .text_color(gpui::white())
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings_register_associations(cx)
-                                }))
-                                .child(s.settings_assoc_apply),
-                        )
-                        .child(
-                            div()
-                                .id("settings-unregister-assoc")
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .rounded(px(6.0))
-                                .bg(theme.surface)
-                                .hover(move |st| st.bg(theme.surface_hover))
-                                .text_color(theme.text_muted)
-                                .text_xs()
-                                .text_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings_unregister_associations(cx)
-                                }))
-                                .child(s.settings_assoc_remove),
-                        )
-                        .child(
-                            div()
-                                .id("settings-default-apps")
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .rounded(px(6.0))
-                                .bg(theme.surface)
-                                .border_1()
-                                .border_color(theme.border)
-                                .hover(move |st| st.bg(theme.surface_hover))
-                                .text_xs()
-                                .text_color(theme.accent)
-                                .text_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .on_click(|_, _, _| win_ext::open_windows_default_apps())
-                                .child(s.settings_assoc_default_apps),
-                        ),
-                ),
-        )
+        .child(assoc_card)
         // Card 2: Windows Explorer Context Menu
         .child(
             setting_card(theme)

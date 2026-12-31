@@ -180,6 +180,39 @@ pub fn compute_print_fit_rect(
 }
 
 #[cfg(target_os = "windows")]
+fn to_wide_null_helper(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// Returns true if `path` lies inside the ACL-restricted `Program Files\WindowsApps` directory
+/// (distinct from `%LOCALAPPDATA%\Microsoft\WindowsApps` execution aliases).
+pub(crate) fn is_windows_apps_install_path(path: &std::path::Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    contains_restricted_windows_apps_path(&lower)
+}
+
+/// Returns true if a registry value / command line string references the ACL-restricted
+/// `Program Files\WindowsApps` package folder (not `%LOCALAPPDATA%\Microsoft\WindowsApps`).
+pub(crate) fn contains_restricted_windows_apps_path(text: &str) -> bool {
+    let normalized = text.to_ascii_lowercase().replace('/', "\\");
+    normalized.contains("\\program files\\windowsapps\\")
+}
+
+/// Compute the MSIX AppExecutionAlias path (`%LOCALAPPDATA%\Microsoft\WindowsApps\simage.exe`).
+pub(crate) fn msix_execution_alias_path_from_local_app_data(
+    local_app_data: &std::path::Path,
+) -> std::path::PathBuf {
+    local_app_data
+        .join("Microsoft")
+        .join("WindowsApps")
+        .join("simage.exe")
+}
+
+#[cfg(target_os = "windows")]
 mod imp {
     use anyhow::{Result, anyhow};
     use gpui::Window;
@@ -204,7 +237,7 @@ mod imp {
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::System::Memory::{
         GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HEAP_FLAGS,
         HeapCompact, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
@@ -228,7 +261,7 @@ mod imp {
         WM_NCLBUTTONDOWN, WM_SETICON, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
         WS_THICKFRAME,
     };
-    use windows_core::{BOOL, PCWSTR};
+    use windows_core::{BOOL, PCSTR, PCWSTR};
 
     struct ComGuard {
         initialized: bool,
@@ -534,12 +567,109 @@ mod imp {
         }
     }
 
+    fn query_reg_default_value(key: &str) -> Option<String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let out = Command::new("reg.exe")
+            .args(["query", key, "/ve"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    /// Detect whether the current process is running inside an MSIX / Microsoft Store package.
+    pub fn is_packaged_msix() -> bool {
+        static IS_PACKAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *IS_PACKAGED.get_or_init(|| {
+            type GetCurrentPackageFullNameFn =
+                unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
+            const APPMODEL_ERROR_NO_PACKAGE: i32 = 15700;
+
+            unsafe {
+                let k32 = super::to_wide_null_helper("kernel32.dll");
+                if let Ok(module) = GetModuleHandleW(PCWSTR(k32.as_ptr())) {
+                    if let Some(proc_fn) =
+                        GetProcAddress(module, PCSTR(c"GetCurrentPackageFullName".as_ptr() as *const u8))
+                    {
+                        let get_pkg: GetCurrentPackageFullNameFn = std::mem::transmute(proc_fn);
+                        let mut len: u32 = 0;
+                        let rc = get_pkg(&mut len, std::ptr::null_mut());
+                        return rc != APPMODEL_ERROR_NO_PACKAGE;
+                    }
+                }
+            }
+
+            std::env::current_exe()
+                .map(|p| super::is_windows_apps_install_path(&p))
+                .unwrap_or(false)
+        })
+    }
+
+    /// Resolve an executable path that external processes (such as Explorer) are allowed to invoke.
+    /// For MSIX packages, `C:\Program Files\WindowsApps\...\simage.exe` cannot be launched directly
+    /// by Explorer via HKCU shell commands; we must use the MSIX AppExecutionAlias instead.
+    fn resolve_external_launch_exe() -> Result<std::path::PathBuf> {
+        if is_packaged_msix() {
+            if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+                return Ok(super::msix_execution_alias_path_from_local_app_data(
+                    Path::new(&local_app_data),
+                ));
+            }
+        }
+        Ok(std::env::current_exe()?)
+    }
+
+    /// Self-heal any legacy HKCU registry commands that point directly into the ACL-restricted
+    /// `Program Files\WindowsApps` directory (which causes "Windows cannot access the specified
+    /// device, path, or file" when double-clicking or right-clicking images).
+    pub fn cleanup_stale_msix_registry_entries() {
+        if !is_packaged_msix() {
+            return;
+        }
+
+        let has_broken_assoc = [
+            r"HKCU\Software\Classes\Simage.Image\shell\open\command",
+            r"HKCU\Software\Classes\Applications\simage.exe\shell\open\command",
+        ]
+        .iter()
+        .any(|key| {
+            query_reg_default_value(key)
+                .map(|val| super::contains_restricted_windows_apps_path(&val))
+                .unwrap_or(false)
+        });
+
+        if has_broken_assoc {
+            let _ = unregister_file_associations();
+        }
+
+        let has_broken_ctx = [
+            r"HKCU\Software\Classes\SystemFileAssociations\image\shell\Simage\command",
+            r"HKCU\Software\Classes\Directory\shell\Simage\command",
+        ]
+        .iter()
+        .any(|key| {
+            query_reg_default_value(key)
+                .map(|val| super::contains_restricted_windows_apps_path(&val))
+                .unwrap_or(false)
+        });
+
+        if has_broken_ctx {
+            let _ = register_context_menu();
+        }
+    }
+
     /// Register per-user HKCU Explorer context menu ("Open with Simage" for images & folders).
     pub fn register_context_menu() -> Result<()> {
-        let exe = std::env::current_exe()?;
-        let exe_str = exe.to_string_lossy().to_string();
-        let open_cmd = format!("\"{}\" \"%1\"", exe_str);
-        let icon_val = format!("\"{}\",0", exe_str);
+        let launch_exe = resolve_external_launch_exe()?;
+        let launch_str = launch_exe.to_string_lossy().to_string();
+        let open_cmd = format!("\"{}\" \"%1\"", launch_str);
+
+        let icon_exe = std::env::current_exe().unwrap_or(launch_exe);
+        let icon_val = format!("\"{}\",0", icon_exe.to_string_lossy());
 
         for key in [
             r"HKCU\Software\Classes\SystemFileAssociations\image\shell\Simage",
@@ -566,6 +696,13 @@ mod imp {
 
     /// Register per-user HKCU file associations (ProgID, OpenWithProgids, Default Apps Capabilities) for selected extensions.
     pub fn register_file_associations(exts: &[String]) -> Result<()> {
+        if is_packaged_msix() {
+            // In MSIX / Microsoft Store builds, file associations are declared in Package.appxmanifest.
+            // Clean up any stale HKCU overrides that would point into Program Files\WindowsApps.
+            let _ = unregister_file_associations();
+            return Ok(());
+        }
+
         let exe = std::env::current_exe()?;
         let exe_str = exe.to_string_lossy().to_string();
         let open_cmd = format!("\"{}\" \"%1\"", exe_str);
@@ -1377,6 +1514,10 @@ mod imp {
         }
     }
 
+    pub fn is_packaged_msix() -> bool {
+        false
+    }
+    pub fn cleanup_stale_msix_registry_entries() {}
     pub fn open_windows_default_apps() {}
     pub fn register_context_menu() -> Result<()> {
         Ok(())
@@ -1562,6 +1703,14 @@ pub fn open_url_in_browser(url: &str) {
     imp::open_url_in_browser(url);
 }
 
+pub fn is_packaged_msix() -> bool {
+    imp::is_packaged_msix()
+}
+
+pub fn cleanup_stale_msix_registry_entries() {
+    imp::cleanup_stale_msix_registry_entries();
+}
+
 pub fn open_windows_default_apps() {
     imp::open_windows_default_apps();
 }
@@ -1641,6 +1790,39 @@ mod tests {
         assert_eq!(
             super::parse_sha256sums_for_file(sums, "other.exe"),
             None
+        );
+    }
+
+    #[test]
+    fn test_msix_path_helpers() {
+        use std::path::Path;
+
+        assert!(super::is_windows_apps_install_path(Path::new(
+            r"C:\Program Files\WindowsApps\bducds.Simage_0.4.1.0_x64__abc123\simage.exe"
+        )));
+        assert!(!super::is_windows_apps_install_path(Path::new(
+            r"C:\Users\Bai\AppData\Local\Microsoft\WindowsApps\simage.exe"
+        )));
+        assert!(!super::is_windows_apps_install_path(Path::new(
+            r"C:\Program Files\Simage\simage.exe"
+        )));
+
+        assert!(super::contains_restricted_windows_apps_path(
+            r#"    (Default)    REG_SZ    "C:\Program Files\WindowsApps\bducds.Simage_0.4.1.0_x64__abc\simage.exe" "%1""#
+        ));
+        assert!(!super::contains_restricted_windows_apps_path(
+            r#"    (Default)    REG_SZ    "C:\Users\Bai\AppData\Local\Microsoft\WindowsApps\simage.exe" "%1""#
+        ));
+
+        let alias = super::msix_execution_alias_path_from_local_app_data(Path::new(
+            r"C:\Users\Bai\AppData\Local",
+        ));
+        assert_eq!(
+            alias,
+            Path::new(r"C:\Users\Bai\AppData\Local")
+                .join("Microsoft")
+                .join("WindowsApps")
+                .join("simage.exe")
         );
     }
 }

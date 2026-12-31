@@ -57,6 +57,13 @@ fn main() {
     }
 
     let initial_path = arg1.map(PathBuf::from);
+
+    if win_ext::is_packaged_msix() {
+        std::thread::spawn(|| {
+            win_ext::cleanup_stale_msix_registry_entries();
+        });
+    }
+
     let config = AppConfig::load();
     let (win_w, win_h) = config.initial_window_size();
     let start_maximized = config.initial_window_maximized();
