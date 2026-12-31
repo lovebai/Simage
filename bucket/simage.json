@@ -9,11 +9,11 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/lovebai/Simage/releases/download/v0.4.2/Simage-v0.4.2-win64-portable.zip",
-      "hash": "4f79e771a9d2765da87dd7cf4dc3f364186c45e4d7b798a3c77da1c007081ddc"
+      "hash": "fdb257625b8a464dda38e55738510f8c3d8ecd4561aed712b07ebc30ce8d39dc"
     },
     "arm64": {
       "url": "https://github.com/lovebai/Simage/releases/download/v0.4.2/Simage-v0.4.2-win-arm64-portable.zip",
-      "hash": "fb4c9256dc0606f49fd3b9a29f0c394145f229cffc2fd726cee79d441825601f"
+      "hash": "f0a63e8508baed687a33252eb00e5ace79b009fdbe740e64d5d9eedba6816d18"
     }
   },
   "bin": "simage.exe",
